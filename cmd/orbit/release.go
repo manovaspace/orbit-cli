@@ -80,6 +80,7 @@ func newReleaseCmd() *cobra.Command {
 	cmd.AddCommand(newReleaseCheckCmd(&manifestFlag))
 	cmd.AddCommand(newReleaseDemoCmd(&manifestFlag))
 	cmd.AddCommand(newReleaseProdCmd(&manifestFlag))
+	cmd.AddCommand(newReleaseStagingCmd(&manifestFlag))
 	return cmd
 }
 
@@ -202,6 +203,33 @@ func newReleaseDemoCmd(manifestFlag *string) *cobra.Command {
 	return cmd
 }
 
+func newReleaseStagingCmd(manifestFlag *string) *cobra.Command {
+	var jsonFlag bool
+	cmd := &cobra.Command{
+		Use:   "staging <repo>",
+		Short: "Open the pull request that stages main into release",
+		Long: "Opens a pull request from main into the long-lived release branch when none is open, " +
+			"and prints its URL. It never merges: merge it with 'orbit pr merge <n> --method merge'. " +
+			"The release branch must already exist on origin; the command refuses otherwise.",
+		Args:         cobra.ExactArgs(1),
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			out := cmd.OutOrStdout()
+			uiOut := io.Writer(out)
+			if jsonFlag {
+				uiOut = io.Discard
+			}
+			res, err := newReleaseService(uiOut, *manifestFlag).Staging(cmd.Context(), args[0])
+			if jsonFlag {
+				return writeReleaseResult(out, res, err)
+			}
+			return err
+		},
+	}
+	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Print the result as a JSON envelope")
+	return cmd
+}
+
 func newReleaseProdCmd(manifestFlag *string) *cobra.Command {
 	var (
 		jsonFlag   bool
@@ -210,15 +238,20 @@ func newReleaseProdCmd(manifestFlag *string) *cobra.Command {
 		methodFlag string
 	)
 	cmd := &cobra.Command{
-		Use:   "prod <repo>",
-		Short: "Merge the open release pull request through the merge gate",
-		Long: "Merges the open release pull request through the same gate as 'orbit pr merge'. " +
+		Use:   "prod <repo> [tag]",
+		Short: "Merge the open release pull request, or check a tag for production",
+		Long: "Without a tag, merges the open release pull request through the same gate as 'orbit pr merge'. " +
 			"For a Changesets library it then dispatches publish.yml; the owner still approves the " +
-			"npm-publish environment and the CLI never approves it.",
-		Args:         cobra.ExactArgs(1),
+			"npm-publish environment and the CLI never approves it. With a tag, checks that the tag " +
+			"exists on origin and is on release: a tag that is not on release is refused, and a tag " +
+			"on release exits 2 because no production deploy target is configured yet.",
+		Args:         cobra.RangeArgs(1, 2),
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()
+			if len(args) == 2 {
+				return runReleaseProdTag(cmd, out, *manifestFlag, args[0], args[1], jsonFlag)
+			}
 			uiOut := io.Writer(out)
 			if jsonFlag {
 				uiOut = io.Discard
@@ -246,6 +279,29 @@ func newReleaseProdCmd(manifestFlag *string) *cobra.Command {
 	cmd.Flags().StringVar(&methodFlag, "method", "merge", "Merge method (merge, squash, rebase, rebase-merge)")
 	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Print the result as a JSON envelope")
 	return cmd
+}
+
+// runReleaseProdTag runs `release prod <repo> <tag>`. The merge flags belong to
+// the one-argument form, so they are refused here instead of being ignored.
+func runReleaseProdTag(cmd *cobra.Command, out io.Writer, manifest, repo, tag string, jsonFlag bool) error {
+	uiOut := io.Writer(out)
+	if jsonFlag {
+		uiOut = io.Discard
+	}
+	for _, name := range []string{"override", "allow-no-checks", "method"} {
+		if cmd.Flags().Changed(name) {
+			err := clierr.Usage("--" + name + " applies to 'release prod <repo>' without a tag")
+			if jsonFlag {
+				_ = output.Write(out, output.Failure(err))
+			}
+			return err
+		}
+	}
+	res, err := newReleaseService(uiOut, manifest).ProdTag(cmd.Context(), repo, tag)
+	if jsonFlag {
+		return writeReleaseResult(out, res, err)
+	}
+	return err
 }
 
 func releaseMethod(value string) (prdomain.Method, error) {

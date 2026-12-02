@@ -2,15 +2,15 @@
 .TH "ORBIT" "1" "Aug 2026" "Orbit Developer Platform" "Orbit Platform Manual"
 
 .SH NAME
-orbit-release-prod - Merge the open release pull request through the merge gate
+orbit-release-prod - Merge the open release pull request, or check a tag for production
 
 
 .SH SYNOPSIS
-\fBorbit release prod  [flags]\fP
+\fBorbit release prod  [tag] [flags]\fP
 
 
 .SH DESCRIPTION
-Merges the open release pull request through the same gate as 'orbit pr merge'. For a Changesets library it then dispatches publish.yml; the owner still approves the npm-publish environment and the CLI never approves it.
+Without a tag, merges the open release pull request through the same gate as 'orbit pr merge'. For a Changesets library it then dispatches publish.yml; the owner still approves the npm-publish environment and the CLI never approves it. With a tag, checks that the tag exists on origin and is on release: a tag that is not on release is refused, and a tag on release exits 2 because no production deploy target is configured yet.
 
 
 .SH OPTIONS
