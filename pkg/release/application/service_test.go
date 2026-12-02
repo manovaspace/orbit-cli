@@ -65,6 +65,16 @@ func (g *fakeGit) LatestTag(_ context.Context, _ string) (string, error) {
 	return g.tags, nil
 }
 
+func (g *fakeGit) RemoteTagExists(_ context.Context, _, _ string) (bool, error) {
+	return false, g.err
+}
+
+func (g *fakeGit) Fetch(_ context.Context, _, _ string) error { return g.err }
+
+func (g *fakeGit) IsAncestor(_ context.Context, _, _, _ string) (bool, error) {
+	return false, g.err
+}
+
 // fakeForge records the release forge calls.
 type fakeForge struct {
 	open     []PullRequest

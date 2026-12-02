@@ -20,6 +20,9 @@ const (
 	MainBranch = "main"
 	// DemoBranch is the only branch that deploys a demo.
 	DemoBranch = "demo"
+	// StagingBranch is the long-lived branch main is staged into before a tag
+	// may be promoted to production. It must already exist on origin.
+	StagingBranch = "release"
 	// PublishWorkflow dispatches a library publish.
 	PublishWorkflow = "publish.yml"
 	// NpmPublishEnvironment gates publishing of @manovaspace/ui and
@@ -49,6 +52,12 @@ func IsReleaseHead(head string) bool {
 		return true
 	}
 	return strings.HasPrefix(head, ReleasePleasePrefix)
+}
+
+// IsStagingPR reports whether a pull request stages main into the staging
+// branch.
+func IsStagingPR(head, base string) bool {
+	return strings.TrimSpace(head) == MainBranch && strings.TrimSpace(base) == StagingBranch
 }
 
 // IsLibrary reports whether the repository uses Changesets and therefore

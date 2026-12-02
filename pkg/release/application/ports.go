@@ -94,6 +94,22 @@ type CheckOutput struct {
 	Results []CheckResult `json:"results"`
 }
 
+// StagingResult is what `release staging` produced.
+type StagingResult struct {
+	Repo        string       `json:"repo"`
+	Slug        string       `json:"slug"`
+	Created     bool         `json:"created"`
+	PullRequest *PullRequest `json:"pullRequest,omitempty"`
+}
+
+// ProdTagResult is what `release prod <repo> <tag>` produced.
+type ProdTagResult struct {
+	Repo      string `json:"repo"`
+	Slug      string `json:"slug"`
+	Tag       string `json:"tag"`
+	OnRelease bool   `json:"onRelease"`
+}
+
 // DemoResult is what `release demo` produced.
 type DemoResult struct {
 	Repo          string       `json:"repo"`
@@ -128,12 +144,21 @@ type Files interface {
 	ReadDir(path string) ([]string, error)
 }
 
-// Git reads local refs for release status. It never fetches.
+// Git reads local refs for release status, which never fetches. The production
+// tag check is the only caller of the fetch and origin reads.
 type Git interface {
 	RevParse(ctx context.Context, dir, ref string) (string, error)
 	// LatestTag returns the highest version tag, or an empty string when the
 	// repository has none.
 	LatestTag(ctx context.Context, dir string) (string, error)
+	// RemoteTagExists reports whether origin has the tag. It asks origin, not
+	// the local tag list.
+	RemoteTagExists(ctx context.Context, dir, tag string) (bool, error)
+	// Fetch runs `git fetch origin <refspec>` and updates the local refs.
+	Fetch(ctx context.Context, dir, refspec string) error
+	// IsAncestor reports whether ancestor is reachable from descendant. A
+	// commit that is not an ancestor is false with a nil error.
+	IsAncestor(ctx context.Context, dir, ancestor, descendant string) (bool, error)
 }
 
 // Forge is the GitHub surface the release commands use.

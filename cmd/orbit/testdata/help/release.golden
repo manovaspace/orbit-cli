@@ -6,7 +6,8 @@ Usage:
 Available Commands:
   check       Watch the release-tier check, or run the release tier against the local dev services
   demo        Promote main to demo through a pull request
-  prod        Merge the open release pull request through the merge gate
+  prod        Merge the open release pull request, or check a tag for production
+  staging     Open the pull request that stages main into release
   status      Report the release pull request, demo branch and last publish or deploy run
 
 Flags:

@@ -1,0 +1,12 @@
+Opens a pull request from main into the long-lived release branch when none is open, and prints its URL. It never merges: merge it with 'orbit pr merge <n> --method merge'. The release branch must already exist on origin; the command refuses otherwise.
+
+Usage:
+  orbit release staging <repo> [flags]
+
+Flags:
+  -h, --help   help for staging
+      --json   Print the result as a JSON envelope
+
+Global Flags:
+      --config string     Custom path to Orbit CLI configuration file
+      --manifest string   Path to workspace.yaml

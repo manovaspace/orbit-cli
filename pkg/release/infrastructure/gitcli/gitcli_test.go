@@ -59,3 +59,60 @@ func TestRevParseKeepsGitStderr(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestIsAncestorExitCodes(t *testing.T) {
+	cases := []struct {
+		name    string
+		result  runner.Result
+		err     error
+		want    bool
+		wantErr bool
+	}{
+		{name: "ancestor", result: runner.Result{}, err: nil, want: true},
+		{name: "not an ancestor is false not an error", result: runner.Result{ExitCode: 1}, err: errors.New("exit 1"), want: false},
+		{name: "other failure is an error", result: runner.Result{ExitCode: 128, Stderr: "fatal: bad object\n"}, err: errors.New("exit 128"), wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &runnertest.Fake{}
+			fake.On("git -C "+testDir+" merge-base --is-ancestor v1.2.3 origin/release", tc.result, tc.err)
+			got, err := New(fake).IsAncestor(context.Background(), testDir, "v1.2.3", "origin/release")
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected an error")
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("IsAncestor = %v, %v; want %v, nil", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestRemoteTagExistsReadsOrigin(t *testing.T) {
+	fake := &runnertest.Fake{}
+	fake.On("git -C "+testDir+" ls-remote --tags origin refs/tags/v1.2.3", runner.Result{Stdout: "abc\trefs/tags/v1.2.3\n"}, nil)
+	fake.On("git -C "+testDir+" ls-remote --tags origin refs/tags/v9.9.9", runner.Result{}, nil)
+	g := New(fake)
+
+	if ok, err := g.RemoteTagExists(context.Background(), testDir, "v1.2.3"); err != nil || !ok {
+		t.Fatalf("v1.2.3 exists = %v, %v", ok, err)
+	}
+	if ok, err := g.RemoteTagExists(context.Background(), testDir, "v9.9.9"); err != nil || ok {
+		t.Fatalf("v9.9.9 exists = %v, %v", ok, err)
+	}
+}
+
+func TestFetchQuietOrigin(t *testing.T) {
+	fake := &runnertest.Fake{}
+	fake.On("git -C "+testDir+" fetch --quiet origin +refs/heads/release:refs/remotes/origin/release", runner.Result{}, nil)
+
+	if err := New(fake).Fetch(context.Background(), testDir, "+refs/heads/release:refs/remotes/origin/release"); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	want := []string{"-C", testDir, "fetch", "--quiet", "origin", "+refs/heads/release:refs/remotes/origin/release"}
+	if got := fake.Calls()[0].Args; !reflect.DeepEqual(got, want) {
+		t.Errorf("args = %v, want %v", got, want)
+	}
+}

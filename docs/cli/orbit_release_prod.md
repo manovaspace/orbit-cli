@@ -1,13 +1,13 @@
 ## orbit release prod
 
-Merge the open release pull request through the merge gate
+Merge the open release pull request, or check a tag for production
 
 ### Synopsis
 
-Merges the open release pull request through the same gate as 'orbit pr merge'. For a Changesets library it then dispatches publish.yml; the owner still approves the npm-publish environment and the CLI never approves it.
+Without a tag, merges the open release pull request through the same gate as 'orbit pr merge'. For a Changesets library it then dispatches publish.yml; the owner still approves the npm-publish environment and the CLI never approves it. With a tag, checks that the tag exists on origin and is on release: a tag that is not on release is refused, and a tag on release exits 2 because no production deploy target is configured yet.
 
 ```
-orbit release prod <repo> [flags]
+orbit release prod <repo> [tag] [flags]
 ```
 
 ### Options
