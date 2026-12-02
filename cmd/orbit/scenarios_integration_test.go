@@ -968,6 +968,7 @@ groups:
 	t.Run("PRT_PortManager", func(t *testing.T) {
 		_, cleanup := setupIntegrationSandbox(t, srv.URL)
 		defer cleanup()
+		useFixtureWorkspace(t)
 
 		listOut, err := executeOrbit("port", "list")
 		if err != nil || !strings.Contains(listOut, "Port allocations") {

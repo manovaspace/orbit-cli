@@ -93,6 +93,7 @@ func TestBatch1JSONStability(t *testing.T) {
 
 	t.Run("port_list_success", func(t *testing.T) {
 		t.Setenv("HOME", t.TempDir())
+		useFixtureWorkspace(t)
 		out, err := runRootForTest(t, "port", "list", "--json", "--limit", "1")
 		if err != nil {
 			t.Fatalf("port list --json: %v\n%s", err, out)
@@ -102,6 +103,7 @@ func TestBatch1JSONStability(t *testing.T) {
 
 	t.Run("port_allocate_success", func(t *testing.T) {
 		t.Setenv("HOME", t.TempDir())
+		useFixtureWorkspace(t)
 		previous := portProbe
 		portProbe = batch1Probe{}
 		t.Cleanup(func() { portProbe = previous })
