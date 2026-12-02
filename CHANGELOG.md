@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.24.0](https://github.com/manovaspace/orbit-cli/compare/v0.23.1...v0.24.0) (2026-12-02)
+
+
+### Features
+
+* **release:** add staging PR and manual production tag check ([bbc1511](https://github.com/manovaspace/orbit-cli/commit/bbc15119ccf4a6f4491b01f3dd134eefacf3bbc8))
+* **release:** add staging PR and manual production tag check ([fcde3e5](https://github.com/manovaspace/orbit-cli/commit/fcde3e52e3caaf69280bdf98731680e6d7660875))
+
 ## [0.23.1](https://github.com/manovaspace/orbit-cli/compare/v0.23.0...v0.23.1) (2026-11-28)
 
 
