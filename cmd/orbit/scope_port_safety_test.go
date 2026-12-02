@@ -26,6 +26,7 @@ func TestUnknownScopesFail(t *testing.T) {
 }
 
 func TestPortNoScanTruthful(t *testing.T) {
+	useFixtureWorkspace(t)
 	cmd := newPortListCmd()
 	out := new(bytes.Buffer)
 	cmd.SetOut(out)
