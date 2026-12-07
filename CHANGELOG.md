@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.24.2](https://github.com/manovaspace/orbit-cli/compare/v0.24.1...v0.24.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* **ports:** use registry project mapping in Service.List ([#171](https://github.com/manovaspace/orbit-cli/issues/171)) ([7e25b23](https://github.com/manovaspace/orbit-cli/commit/7e25b23ac04fb17f31e9f6828806f56997435b55))
+* **pr:** avoid double directory resolution for relative --dir paths ([#168](https://github.com/manovaspace/orbit-cli/issues/168)) ([10c3d27](https://github.com/manovaspace/orbit-cli/commit/10c3d27da8a38af4070abfa70828734b8855fdee))
+* **pr:** do not require remote secret-scan check on local-scan branches ([#169](https://github.com/manovaspace/orbit-cli/issues/169)) ([8246a42](https://github.com/manovaspace/orbit-cli/commit/8246a42b063009490a99ee8f9d3b07f49e50fa7b))
+
 ## [0.24.1](https://github.com/manovaspace/orbit-cli/compare/v0.24.0...v0.24.1) (2026-12-07)
 
 
