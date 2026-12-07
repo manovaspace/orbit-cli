@@ -29,7 +29,7 @@ func (g *Git) run(ctx context.Context, dir string, args ...string) (runner.Resul
 	if dir == "" {
 		dir = "."
 	}
-	return g.Runner.Run(ctx, dir, "git", append([]string{"-C", dir}, args...)...)
+	return g.Runner.Run(ctx, "", "git", append([]string{"-C", dir}, args...)...)
 }
 
 // Repo detects the remote origin metadata and the active branch of dir.
