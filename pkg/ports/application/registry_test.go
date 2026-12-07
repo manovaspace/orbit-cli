@@ -132,3 +132,15 @@ func TestListServicesWithoutRegistryIsEmpty(t *testing.T) {
 		t.Fatalf("res = %+v", res)
 	}
 }
+
+func TestListUsesRegistryProjectMapping(t *testing.T) {
+	svc := newService(new(bytes.Buffer), &fakeProbe{})
+	svc.Registry = &domain.Registry{Projects: []domain.Project{{ID: 7, Name: "newproj"}}}
+	res, err := svc.List(context.Background(), ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TotalProjects != 1 || len(res.Projects) != 1 || res.Projects[0].Name != "newproj" || res.Projects[0].ID != 7 {
+		t.Fatalf("projects = %+v, want only newproj (id 7) from registry", res.Projects)
+	}
+}
