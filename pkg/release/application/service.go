@@ -514,8 +514,12 @@ func (s *Service) selectRepos(selector string, setupOnly bool) ([]Repo, error) {
 		return nil, clierr.Unverified("workspace manifest: " + err.Error())
 	}
 	selector = strings.TrimSpace(selector)
-	if selector == "" {
-		return s.filterSetup(repos), nil
+	if selector == "" || selector == "*" {
+		if setupOnly {
+			return s.filterSetup(repos), nil
+		}
+		sort.Slice(repos, func(i, j int) bool { return repos[i].Path < repos[j].Path })
+		return repos, nil
 	}
 	var matched []Repo
 	for _, repo := range repos {

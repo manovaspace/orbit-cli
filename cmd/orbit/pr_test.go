@@ -594,3 +594,21 @@ func TestPRMergeHumanOutput(t *testing.T) {
 		t.Errorf("human output must not be a JSON envelope: %s", out)
 	}
 }
+
+func TestPRStatusSingleRepoEmptyHumanOutput(t *testing.T) {
+	fake := setupPRFake(t)
+	expectGitAnswers(fake)
+	fake.On("gh pr list", runner.Result{Stdout: "[]"}, nil)
+
+	out, err := runPRCmd(t, "pr", "status", "--dir", "/repo")
+	if err != nil {
+		t.Fatalf("pr status: %v\nOutput: %s", err, out)
+	}
+	out = stripANSI(out)
+	if strings.Contains(out, "No open PRs in 1 repository") {
+		t.Errorf("single-repo empty status must not repeat 0 count: %s", out)
+	}
+	if !strings.Contains(out, "0 open pull requests") {
+		t.Errorf("expected summary line in output, got:\n%s", out)
+	}
+}
