@@ -111,7 +111,7 @@ func (s *Service) List(_ context.Context, opts ListOptions) (ListResult, error) 
 		id   int
 	}
 	var entries []projEntry
-	for name, id := range domain.DefaultProjectMapping {
+	for name, id := range s.projectMapping() {
 		entries = append(entries, projEntry{name: name, id: id})
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].id < entries[j].id })
