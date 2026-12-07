@@ -507,7 +507,7 @@ func renderPRStatusText(out io.Writer, results []prStatusRepoResult, total int, 
 		}
 	}
 
-	if len(noPRs)+len(skipped)+len(failed) > 0 {
+	if len(rows) > 0 && len(noPRs)+len(skipped)+len(failed) > 0 {
 		p.Blank()
 	}
 	if line := joinRepoNames(skipped, "Skipped: "); line != "" {
@@ -516,7 +516,7 @@ func renderPRStatusText(out io.Writer, results []prStatusRepoResult, total int, 
 	if line := joinRepoNames(failed, "Failed: "); line != "" {
 		p.Line(render.StatusFail, errorStyle.Render(line))
 	}
-	if len(noPRs) > 0 {
+	if len(results) > 1 && len(noPRs) > 0 {
 		line := fmt.Sprintf("No open PRs in %d %s", len(noPRs), render.Plural(len(noPRs), "repository", "repositories"))
 		p.Line(render.StatusInfo, subtleStyle.Render(line))
 	}

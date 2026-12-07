@@ -643,3 +643,16 @@ func TestProdRequiresCIOnReleasePR(t *testing.T) {
 		})
 	}
 }
+
+func TestStatusStarSelectorMatchesSetupRepos(t *testing.T) {
+	forge := &fakeForge{}
+	svc, _, _, _ := newTestService(forge)
+
+	report, err := svc.Status(context.Background(), "*")
+	if err != nil {
+		t.Fatalf("Status(*): %v", err)
+	}
+	if len(report.Repos) != 1 || report.Repos[0].Name != "orbit-cli" {
+		t.Fatalf("unexpected repos for '*': %+v", report.Repos)
+	}
+}
