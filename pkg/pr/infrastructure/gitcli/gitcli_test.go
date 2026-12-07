@@ -3,7 +3,9 @@ package gitcli
 import (
 	"context"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -37,8 +39,8 @@ func TestRepoArgs(t *testing.T) {
 		if calls[i].Name != "git" {
 			t.Errorf("call %d command = %q, want git", i, calls[i].Name)
 		}
-		if calls[i].Dir != testDir {
-			t.Errorf("call %d dir = %q, want %q", i, calls[i].Dir, testDir)
+		if calls[i].Dir != "" {
+			t.Errorf("call %d dir = %q, want empty", i, calls[i].Dir)
 		}
 		if !reflect.DeepEqual(calls[i].Args, want[i]) {
 			t.Errorf("call %d args = %v, want %v", i, calls[i].Args, want[i])
@@ -279,5 +281,39 @@ func TestDeleteBranchDoesNotForceOtherFailures(t *testing.T) {
 	}
 	if len(fake.Calls()) != 1 {
 		t.Errorf("expected only the -d attempt, got: %+v", fake.Calls())
+	}
+}
+
+func TestRepoRelativeDir(t *testing.T) {
+	parent := t.TempDir()
+	rel := filepath.Join("sub", "repo")
+	repoDir := filepath.Join(parent, rel)
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	gitInit := [][]string{
+		{"init", "-b", "feat/rel"},
+		{"remote", "add", "origin", "git@github.com:manovaspace/orbit-test.git"},
+		{"-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "init"},
+	}
+	for _, args := range gitInit {
+		cmd := exec.Command("git", append([]string{"-C", repoDir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	t.Chdir(parent)
+
+	info, err := New(runner.Exec{}).Repo(context.Background(), rel)
+	if err != nil {
+		t.Fatalf("Repo(%q): %v", rel, err)
+	}
+	if info.String() != "manovaspace/orbit-test" {
+		t.Errorf("repo = %s, want manovaspace/orbit-test", info.String())
+	}
+	if info.CurrentBranch != "feat/rel" {
+		t.Errorf("branch = %q, want feat/rel", info.CurrentBranch)
 	}
 }
