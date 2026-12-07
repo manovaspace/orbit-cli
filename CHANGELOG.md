@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.24.1](https://github.com/manovaspace/orbit-cli/compare/v0.24.0...v0.24.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* clean up single-repo pr status and support '*' in release status ([#165](https://github.com/manovaspace/orbit-cli/issues/165)) ([b9867c9](https://github.com/manovaspace/orbit-cli/commit/b9867c91ce32fbcb562508a0ac2595f2b21f9831))
+* **setup:** skip fixtures directories when generating go.work ([#167](https://github.com/manovaspace/orbit-cli/issues/167)) ([d697b2d](https://github.com/manovaspace/orbit-cli/commit/d697b2d65400f29a8e187e75329261d0af1583d3))
+
 ## [0.24.0](https://github.com/manovaspace/orbit-cli/compare/v0.23.1...v0.24.0) (2026-12-02)
 
 
