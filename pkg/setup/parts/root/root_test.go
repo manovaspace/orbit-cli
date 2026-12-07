@@ -372,6 +372,7 @@ func TestGoWorkPicksHighestGoAndSkipsNodeModules(t *testing.T) {
 		file("/ws/clients/alpha/vendor/v/go.mod", "go 1.50\n").
 		file("/ws/clients/alpha/.hidden/go.mod", "go 1.70\n").
 		file("/ws/clients/alpha/testdata/t/go.mod", "go 1.80\n").
+		file("/ws/clients/alpha/tests/fixtures/f/go.mod", "go 1.85\n").
 		file("/ws/clients/beta/go.mod", "module b\n\ngo 1.27.4\n").
 		file("/ws/clients/gamma/go.mod", "go 1.80\n").
 		withSpec(`version: 1
