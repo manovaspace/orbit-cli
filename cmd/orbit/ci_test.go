@@ -77,7 +77,7 @@ func TestCIRunnerStatusJSON(t *testing.T) {
 		t.Fatalf("ci runner status --json: %v\nOutput: %s", err, out)
 	}
 	env := decodeEnvelope(t, out)
-	if env.SchemaVersion != 1 || !env.OK {
+	if env.SchemaVersion != 2 || !env.OK {
 		t.Fatalf("unexpected envelope: %+v", env)
 	}
 	var data struct {
@@ -108,7 +108,7 @@ func TestCIRunnerSetJSON(t *testing.T) {
 		t.Fatalf("ci runner github --json: %v\nOutput: %s", err, out)
 	}
 	env := decodeEnvelope(t, out)
-	if env.SchemaVersion != 1 || !env.OK {
+	if env.SchemaVersion != 2 || !env.OK {
 		t.Fatalf("unexpected envelope: %+v", env)
 	}
 	var data struct {
@@ -180,7 +180,7 @@ func TestCISecretsSyncJSONUsesStdin(t *testing.T) {
 		t.Fatalf("ci secrets sync --json: %v\nOutput: %s", err, out)
 	}
 	env := decodeEnvelope(t, out)
-	if env.SchemaVersion != 1 || !env.OK {
+	if env.SchemaVersion != 2 || !env.OK {
 		t.Fatalf("unexpected envelope: %+v", env)
 	}
 	var data struct {

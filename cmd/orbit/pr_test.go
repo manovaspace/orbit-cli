@@ -128,7 +128,7 @@ func TestPRCreateJSON(t *testing.T) {
 	}
 
 	env := decodeEnvelope(t, out)
-	if env.SchemaVersion != 1 || !env.OK {
+	if env.SchemaVersion != 2 || !env.OK {
 		t.Fatalf("unexpected envelope: %+v", env)
 	}
 	var data struct {
@@ -164,7 +164,7 @@ func TestPRMergeJSON(t *testing.T) {
 	}
 
 	env := decodeEnvelope(t, out)
-	if env.SchemaVersion != 1 || !env.OK {
+	if env.SchemaVersion != 2 || !env.OK {
 		t.Fatalf("unexpected envelope: %+v", env)
 	}
 	var data struct {
@@ -192,7 +192,7 @@ func TestPRMergeJSONFailure(t *testing.T) {
 	}
 
 	env := decodeEnvelope(t, out)
-	if env.SchemaVersion != 1 || env.OK {
+	if env.SchemaVersion != 2 || env.OK {
 		t.Fatalf("unexpected envelope: %+v", env)
 	}
 	if env.Error == nil || env.Error.Code != "failed" {
@@ -214,7 +214,7 @@ func TestPRStatusJSON(t *testing.T) {
 	}
 
 	env := decodeEnvelope(t, out)
-	if env.SchemaVersion != 1 || !env.OK {
+	if env.SchemaVersion != 2 || !env.OK {
 		t.Fatalf("unexpected envelope: %+v", env)
 	}
 	var data struct {
@@ -323,7 +323,7 @@ func TestPRStatusPatternJSON(t *testing.T) {
 	}
 
 	env := decodeEnvelope(t, out)
-	if env.SchemaVersion != 1 || !env.OK {
+	if env.SchemaVersion != 2 || !env.OK {
 		t.Fatalf("unexpected envelope: %+v", env)
 	}
 	var data struct {
@@ -554,7 +554,7 @@ func TestPRDeliverJSON(t *testing.T) {
 	}
 
 	env := decodeEnvelope(t, out)
-	if env.SchemaVersion != 1 || !env.OK {
+	if env.SchemaVersion != 2 || !env.OK {
 		t.Fatalf("unexpected envelope: %+v", env)
 	}
 	var data struct {

@@ -462,12 +462,17 @@ func TestConfigJSONEnvelopes(t *testing.T) {
 			t.Fatalf("config list --json: %v", err)
 		}
 		env := requireEnvelope(t, out)
-		var entries []configdomain.ConfigEntry
-		if err := json.Unmarshal(env.Data, &entries); err != nil {
+		var page struct {
+			Items []configdomain.ConfigEntry `json:"items"`
+			Total int                        `json:"total"`
+			Page  int                        `json:"page"`
+			Limit int                        `json:"limit"`
+		}
+		if err := json.Unmarshal(env.Data, &page); err != nil {
 			t.Fatalf("decode entries: %v", err)
 		}
-		if len(entries) == 0 {
-			t.Fatal("expected entries")
+		if len(page.Items) == 0 || page.Total != len(page.Items) || page.Page != 1 {
+			t.Fatalf("page = %+v, want one full page", page)
 		}
 	})
 

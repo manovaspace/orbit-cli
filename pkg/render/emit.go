@@ -16,15 +16,41 @@ type List[T any] struct {
 
 // NewList builds a List. Nil items become an empty slice so JSON renders [].
 // A limit of zero means "all items": page becomes 1 and limit becomes total.
+// A page below 1 becomes page 1.
 func NewList[T any](items []T, total, page, limit int) List[T] {
 	if items == nil {
 		items = []T{}
+	}
+	if page < 1 {
+		page = 1
 	}
 	if limit <= 0 {
 		page = 1
 		limit = total
 	}
 	return List[T]{Items: items, Total: total, Page: page, Limit: limit}
+}
+
+// Page returns the page/limit slice of items with the total count, using the
+// same slicing as the text table pagination: a limit of zero or less means
+// all items, a page below 1 means page 1, and a page past the end is empty.
+func Page[T any](items []T, page, limit int) ([]T, int) {
+	total := len(items)
+	if limit <= 0 {
+		return items, total
+	}
+	if page < 1 {
+		page = 1
+	}
+	start := (page - 1) * limit
+	if start >= total {
+		return []T{}, total
+	}
+	end := start + limit
+	if end > total {
+		end = total
+	}
+	return items[start:end], total
 }
 
 // Emit writes one command result either as a JSON envelope or as text. The

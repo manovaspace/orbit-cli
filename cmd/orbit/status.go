@@ -122,9 +122,10 @@ func newStatusCmd() *cobra.Command {
 			}
 
 			if jsonFlag {
+				repos, _ := render.Page(res.Repos, pageFlag, limitFlag)
 				return output.Write(out, output.Success(statusJSON{
 					Scope:   res.Scope,
-					Repos:   res.Repos,
+					Repos:   repos,
 					Summary: summarizeStatuses(res.Repos),
 				}))
 			}

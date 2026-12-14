@@ -342,12 +342,14 @@ func newConfigListCmd() *cobra.Command {
 			}
 
 			if jsonFlag {
-				return output.Write(out, output.Success(entries))
+				items, total := render.Page(entries, pageFlag, limitFlag)
+				return output.Write(out, output.Success(render.NewList(items, total, pageFlag, limitFlag)))
 			}
 
 			p := render.NewPrinter(out)
 			if format == "json" {
-				data, err := json.MarshalIndent(entries, "", "  ")
+				items, _ := render.Page(entries, pageFlag, limitFlag)
+				data, err := json.MarshalIndent(items, "", "  ")
 				if err != nil {
 					encErr := fmt.Errorf("failed to encode entries JSON: %w", err)
 					writeConfigFailure(out, jsonFlag, encErr)
@@ -358,7 +360,8 @@ func newConfigListCmd() *cobra.Command {
 			}
 
 			if format == "yaml" {
-				data, err := yaml.Marshal(entries)
+				items, _ := render.Page(entries, pageFlag, limitFlag)
+				data, err := yaml.Marshal(items)
 				if err != nil {
 					encErr := fmt.Errorf("failed to encode entries YAML: %w", err)
 					writeConfigFailure(out, jsonFlag, encErr)

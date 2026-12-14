@@ -653,4 +653,33 @@ func TestStaffList_Pagination(t *testing.T) {
 	if !strings.Contains(out, "Showing 1-2 of 3 rows (Page 1/2)") {
 		t.Errorf("expected pagination footer, got:\n%s", out)
 	}
+
+	buf.Reset()
+	cmd = newRootCmdForTest(t)
+	cmd.SetOut(buf)
+	cmd.SetErr(buf)
+	cmd.SetArgs([]string{
+		"staff", "list",
+		"--owner-store", storePath,
+		"--server", srv.URL,
+		"--page", "2",
+		"--limit", "2",
+		"--json",
+	})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("staff list JSON pagination failed: %v\n%s", err, buf.String())
+	}
+	env := decodeEnvelope(t, buf.String())
+	var page struct {
+		Items []map[string]any `json:"items"`
+		Total int              `json:"total"`
+		Page  int              `json:"page"`
+		Limit int              `json:"limit"`
+	}
+	if err := json.Unmarshal(env.Data, &page); err != nil {
+		t.Fatalf("decode staff page: %v", err)
+	}
+	if len(page.Items) != 1 || page.Items[0]["uid"] != "user3" || page.Total != 3 || page.Page != 2 || page.Limit != 2 {
+		t.Errorf("page = %+v, want user3 alone on page 2 of 3 with limit 2", page)
+	}
 }

@@ -84,6 +84,8 @@ func newMigrateStatusCmd() *cobra.Command {
 				return statusErr
 			}
 			if jsonFlag {
+				entries, _ := render.Page(res.Entries, pageFlag, limitFlag)
+				res.Entries = entries
 				return output.Write(out, output.Success(res))
 			}
 

@@ -196,10 +196,8 @@ func newStaffListCmd() *cobra.Command {
 			}
 
 			if jsonFlag {
-				if members == nil {
-					members = []domain.Member{}
-				}
-				return output.Write(out, output.Success(members))
+				items, total := render.Page(members, pageFlag, limitFlag)
+				return output.Write(out, output.Success(render.NewList(items, total, pageFlag, limitFlag)))
 			}
 
 			tbl := table.New(

@@ -106,6 +106,32 @@ func TestNewListKeepsPaging(t *testing.T) {
 	}
 }
 
+func TestPage(t *testing.T) {
+	items := []string{"a", "b", "c", "d", "e"}
+	cases := []struct {
+		name      string
+		page      int
+		limit     int
+		want      []string
+		wantTotal int
+	}{
+		{"all when limit zero", 1, 0, items, 5},
+		{"first page", 1, 2, []string{"a", "b"}, 5},
+		{"middle page", 2, 2, []string{"c", "d"}, 5},
+		{"last partial page", 3, 2, []string{"e"}, 5},
+		{"past the end", 4, 2, []string{}, 5},
+		{"page below one", 0, 2, []string{"a", "b"}, 5},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, total := render.Page(items, tc.page, tc.limit)
+			if total != tc.wantTotal || strings.Join(got, ",") != strings.Join(tc.want, ",") {
+				t.Errorf("Page = (%v, %d), want (%v, %d)", got, total, tc.want, tc.wantTotal)
+			}
+		})
+	}
+}
+
 func TestEmitFailureJSON(t *testing.T) {
 	want := errors.New("boom")
 	var buf bytes.Buffer

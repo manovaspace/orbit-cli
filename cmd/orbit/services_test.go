@@ -92,7 +92,7 @@ func TestUpAndDownJSONFailureEnvelope(t *testing.T) {
 			if err := json.Unmarshal(out.Bytes(), &env); err != nil {
 				t.Fatalf("unmarshal failure envelope: %v\n%s", err, out.String())
 			}
-			if env.SchemaVersion != 1 || env.OK || env.Error == nil {
+			if env.SchemaVersion != 2 || env.OK || env.Error == nil {
 				t.Errorf("unexpected failure envelope: %+v", env)
 			}
 		})

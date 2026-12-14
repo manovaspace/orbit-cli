@@ -128,7 +128,7 @@ func TestReleaseStatusJSON(t *testing.T) {
 		t.Fatalf("release status --json: %v\n%s", err, out)
 	}
 	env := decodeEnvelope(t, out)
-	if env.SchemaVersion != 1 || !env.OK {
+	if env.SchemaVersion != 2 || !env.OK {
 		t.Fatalf("unexpected envelope: %+v", env)
 	}
 	var data struct {

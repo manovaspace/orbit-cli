@@ -28,7 +28,10 @@ func ResetWritten() {
 }
 
 // SchemaVersion is bumped when the envelope shape changes incompatibly.
-const SchemaVersion = 1
+// Version 2 (issue #177 section 1.3): list commands that returned bare
+// arrays now return a render.List page object, and page/limit apply in
+// JSON mode as well as text mode.
+const SchemaVersion = 2
 
 // ErrorBody is the machine-readable form of a failed command.
 type ErrorBody struct {

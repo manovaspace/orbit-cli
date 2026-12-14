@@ -845,11 +845,13 @@ func TestScenariosIntegration(t *testing.T) {
 			t.Fatalf("INV-01 invite list failed: %v\nOutput: %s", err, listJSON)
 		}
 		listEnv := decodeEnvelope(t, listJSON)
-		var invites []map[string]interface{}
-		if err := json.Unmarshal(listEnv.Data, &invites); err != nil || len(invites) == 0 {
+		var page struct {
+			Items []map[string]interface{} `json:"items"`
+		}
+		if err := json.Unmarshal(listEnv.Data, &page); err != nil || len(page.Items) == 0 {
 			t.Fatalf("INV-01 invite list parse failed: %v, body: %s", err, listJSON)
 		}
-		inviteID := invites[0]["id"].(string)
+		inviteID := page.Items[0]["id"].(string)
 
 		// INV-02: Revoke
 		revOut, err := executeOrbit("invite", "revoke", inviteID)
