@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.25.0](https://github.com/manovaspace/orbit-cli/compare/v0.24.2...v0.25.0) (2026-12-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cli:** apply page and limit in JSON lists and bump schemaVersion to 2 ([#196](https://github.com/manovaspace/orbit-cli/issues/196))
+
+### Features
+
+* **cli:** apply page and limit in JSON lists and bump schemaVersion to 2 ([#196](https://github.com/manovaspace/orbit-cli/issues/196)) ([a03a5d8](https://github.com/manovaspace/orbit-cli/commit/a03a5d84891382c1466af469f4eaa2caf906d959))
+
+
+### Bug Fixes
+
+* **cli:** extend the raw output guard to pkg and fix ADR-047 sub-items ([#195](https://github.com/manovaspace/orbit-cli/issues/195)) ([6afcc80](https://github.com/manovaspace/orbit-cli/commit/6afcc805656a03605da36a33afdf32f38634921a))
+* **cli:** fix version fallback, self-update/update/uninstall safety, atomic repair, and macOS symlink check ([#180](https://github.com/manovaspace/orbit-cli/issues/180)) ([12fdea2](https://github.com/manovaspace/orbit-cli/commit/12fdea298ea4fddb6c70c7e4bc9af573a5f16ceb))
+* **config:** prune the retired dev tunnel settings ([#197](https://github.com/manovaspace/orbit-cli/issues/197)) ([aba6acb](https://github.com/manovaspace/orbit-cli/commit/aba6acb165d08136f09c925a626a8c53d8b74e86))
+* **ports,env,doctor,audit,setup:** fix subsystem parsers, Plan safety, runner ExitCode, and bash completion ([#183](https://github.com/manovaspace/orbit-cli/issues/183)) ([6e1d2b7](https://github.com/manovaspace/orbit-cli/commit/6e1d2b7dbbf772137d4d4ea81d615ece397a4618))
+* **pr,release,ci:** fix check-wait secret-scan race, ci status/parsing, release parity, and localdev psql ([#181](https://github.com/manovaspace/orbit-cli/issues/181)) ([2e69468](https://github.com/manovaspace/orbit-cli/commit/2e69468f97aec009ac5749be5495e3a8eba34d57))
+* **release:** redact every non-empty secret value ([#192](https://github.com/manovaspace/orbit-cli/issues/192)) ([ed0cce0](https://github.com/manovaspace/orbit-cli/commit/ed0cce051e6f9bb82540f29493ca0b5583eab5cb))
+* **security:** harden admin grants auth, SQLite lockout, assets traversal, and CLI boundaries ([#179](https://github.com/manovaspace/orbit-cli/issues/179)) ([65a71cf](https://github.com/manovaspace/orbit-cli/commit/65a71cf286f03a9ad4ba26a46d981349d2114cb4))
+* **security:** harden install.sh, ratelimit/logging, sanitize, client HTTPS/staffPath, and manifest parser ([#184](https://github.com/manovaspace/orbit-cli/issues/184)) ([77f4f87](https://github.com/manovaspace/orbit-cli/commit/77f4f8793fca6b0d8407208ea443b68d619ef2bb))
+* **setup:** prune the container services mode and gate external migrate ([#194](https://github.com/manovaspace/orbit-cli/issues/194)) ([9be1bda](https://github.com/manovaspace/orbit-cli/commit/9be1bda45ab2122c55a1b706951ab2f0e5cac7e5))
+* **sync:** refresh generated go.work after a clean sync ([#189](https://github.com/manovaspace/orbit-cli/issues/189)) ([3f3f3f5](https://github.com/manovaspace/orbit-cli/commit/3f3f3f54bd951cb1fe75312df222d5571263dd9e))
+* **update:** refresh generated go.work after a clean sync ([#193](https://github.com/manovaspace/orbit-cli/issues/193)) ([61ed7f1](https://github.com/manovaspace/orbit-cli/commit/61ed7f1422818be06a4641dfd9f4f555bc4d251c))
+
+
+### Code Refactoring
+
+* **cli:** remove dead healer/NATS/RepoSpec, add up/down --json, implement envfiles secrets, and harden gitcli ([#185](https://github.com/manovaspace/orbit-cli/issues/185)) ([d3ea43b](https://github.com/manovaspace/orbit-cli/commit/d3ea43b570fe973b729e89529fff633099425845))
+* **server,client,owner:** retire /claim and provisioners, wire proxy/host hardening, and fail closed on Grant/TOTP ([#188](https://github.com/manovaspace/orbit-cli/issues/188)) ([5f16f26](https://github.com/manovaspace/orbit-cli/commit/5f16f268942ccd3dd1500df8507493099efdf95d))
+
 ## [0.24.2](https://github.com/manovaspace/orbit-cli/compare/v0.24.1...v0.24.2) (2026-12-07)
 
 
