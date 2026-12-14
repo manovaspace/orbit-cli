@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/manovaspace/orbit-cli/pkg/client"
+	"github.com/manovaspace/orbit-cli/pkg/clierr"
 	ownerapp "github.com/manovaspace/orbit-cli/pkg/owner/application"
 	ownerdomain "github.com/manovaspace/orbit-cli/pkg/owner/domain"
 	ownerfilestore "github.com/manovaspace/orbit-cli/pkg/owner/infrastructure/filestore"
@@ -843,6 +844,9 @@ func TestAdminGrant_Success(t *testing.T) {
 	}
 	_ = store.SaveOwner(rec)
 
+	srv := newGrantStub(t)
+	defer srv.Close()
+
 	buf := new(bytes.Buffer)
 	cmd := newRootCmdForTest(t)
 	cmd.SetOut(buf)
@@ -850,6 +854,7 @@ func TestAdminGrant_Success(t *testing.T) {
 	cmd.SetArgs([]string{
 		"admin", "grant", "sara@manova.space",
 		"--store", storePath,
+		"--server", srv.URL,
 		"--role", "admin",
 		"--ttl", "30m",
 	})
@@ -902,6 +907,9 @@ func TestAdminGrant_JSONOutput(t *testing.T) {
 	}
 	_ = store.SaveOwner(rec)
 
+	srv := newGrantStub(t)
+	defer srv.Close()
+
 	buf := new(bytes.Buffer)
 	cmd := newRootCmdForTest(t)
 	cmd.SetOut(buf)
@@ -909,6 +917,7 @@ func TestAdminGrant_JSONOutput(t *testing.T) {
 	cmd.SetArgs([]string{
 		"admin", "grant", "sara@manova.space",
 		"--store", storePath,
+		"--server", srv.URL,
 		"--json",
 	})
 
@@ -929,7 +938,7 @@ func TestAdminGrant_JSONOutput(t *testing.T) {
 	}
 }
 
-func TestAdminTOTPReset_Success(t *testing.T) {
+func TestAdminTOTPReset_Retired(t *testing.T) {
 	tempDir := t.TempDir()
 	storePath := filepath.Join(tempDir, "owner.json")
 
@@ -951,15 +960,14 @@ func TestAdminTOTPReset_Success(t *testing.T) {
 		"--store", storePath,
 	})
 
-	if err := cmd.Execute(); err != nil {
-		t.Fatalf("admin totp reset failed: %v", err)
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("expected error for retired admin totp reset, got nil")
 	}
-
-	out := buf.String()
-	if !strings.Contains(out, "User TOTP Reset & Recovery Issued") {
-		t.Errorf("output missing reset header: %s", out)
+	if got := clierr.Code(err); got != clierr.CodeUsage {
+		t.Errorf("code = %q, want usage", got)
 	}
-	if !strings.Contains(out, "user@manova.space") {
-		t.Errorf("output missing recipient email: %s", out)
+	if !strings.Contains(err.Error(), "retired") {
+		t.Errorf("error %q should mention retired", err.Error())
 	}
 }

@@ -18,9 +18,6 @@ import (
 
 	"github.com/manovaspace/orbit-cli/pkg/client"
 	invitedomain "github.com/manovaspace/orbit-cli/pkg/invite/domain"
-	invitefilestore "github.com/manovaspace/orbit-cli/pkg/invite/infrastructure/filestore"
-	onboarddomain "github.com/manovaspace/orbit-cli/pkg/onboard/domain"
-	"github.com/manovaspace/orbit-cli/pkg/onboard/infrastructure/devprovisioner"
 	"github.com/manovaspace/orbit-cli/pkg/onboard/infrastructure/sqlite"
 	ownerdomain "github.com/manovaspace/orbit-cli/pkg/owner/domain"
 )
@@ -29,20 +26,14 @@ func testSecret() []byte {
 	return []byte("test-onboard-gateway-secret-key-32bytes-min!")
 }
 
-func setupTestServer(t *testing.T, prov onboarddomain.Provisioner, store *invitefilestore.Store) (*Server, []byte) {
+func setupTestServer(t *testing.T) (*Server, []byte) {
 	t.Helper()
 	secret := testSecret()
-	if prov == nil {
-		prov = devprovisioner.NewDevProvisioner()
-	}
 
 	cfg := ServerConfig{
 		Secret:           secret,
-		Provisioner:      prov,
-		InviteStore:      store,
 		RateLimit:        100,
 		RateInterval:     time.Minute,
-		IdempotencyTTL:   time.Hour,
 		DisableRateLimit: false,
 	}
 
@@ -55,8 +46,7 @@ func setupTestServer(t *testing.T, prov onboarddomain.Provisioner, store *invite
 }
 
 func TestHealthEndpoint(t *testing.T) {
-	prov := devprovisioner.NewMockProvisioner()
-	srv, _ := setupTestServer(t, prov, nil)
+	srv, _ := setupTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -75,7 +65,7 @@ func TestHealthEndpoint(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
 	}
-	if body["status"] != "ok" || body["provisioner"] != "healthy" {
+	if body["status"] != "ok" {
 		t.Errorf("unexpected body: %+v", body)
 	}
 
@@ -88,412 +78,30 @@ func TestHealthEndpoint(t *testing.T) {
 	if resp2.StatusCode != http.StatusOK {
 		t.Errorf("expected status 200 on /health, got %d", resp2.StatusCode)
 	}
-
-	// Degraded check
-	prov.HealthFunc = func(ctx context.Context) error {
-		return errors.New("lldap unavailable")
-	}
-
-	resp3, err := http.Get(ts.URL + "/healthz")
-	if err != nil {
-		t.Fatalf("GET /healthz failed: %v", err)
-	}
-	defer resp3.Body.Close()
-
-	if resp3.StatusCode != http.StatusServiceUnavailable {
-		t.Errorf("expected status 503 for degraded health, got %d", resp3.StatusCode)
-	}
 }
 
-func TestClaim_Success(t *testing.T) {
-	srv, secret := setupTestServer(t, nil, nil)
+func TestClaim_RetiredReturns404Or405(t *testing.T) {
+	srv, _ := setupTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	tokenStr, claims, err := invitedomain.GenerateToken(invitedomain.InviteRequest{
-		Email:       "charlie@manova.space",
-		DisplayName: "Charlie Day",
-		Scope:       "core",
-		TTL:         24 * time.Hour,
-	}, secret)
+	resp, err := http.Post(ts.URL+"/api/v1/onboard/claim", "application/json", strings.NewReader(`{}`))
 	if err != nil {
-		t.Fatalf("GenerateToken failed: %v", err)
-	}
-
-	claimReq := onboarddomain.ClaimRequest{
-		InviteToken:        tokenStr,
-		DesiredUID:         "charlie",
-		SSHPublicKey:       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5... charlie@device",
-		MachineFingerprint: "fingerprint-abc",
-	}
-
-	reqBody, _ := json.Marshal(claimReq)
-	req, _ := http.NewRequest("POST", ts.URL+"/api/v1/onboard/claim", bytes.NewReader(reqBody))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Idempotency-Key", "idemp-key-111")
-
-	client := &http.Client{}
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("POST claim failed: %v", err)
+		t.Fatalf("POST /api/v1/onboard/claim failed: %v", err)
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 OK, got %d", resp.StatusCode)
-	}
-
-	var claimResp onboarddomain.ClaimResponse
-	if err := json.NewDecoder(resp.Body).Decode(&claimResp); err != nil {
-		t.Fatalf("failed to decode claim response: %v", err)
-	}
-
-	if claimResp.Status != "success" {
-		t.Errorf("expected status 'success', got %q", claimResp.Status)
-	}
-	if claimResp.IdempotentReplay {
-		t.Errorf("expected IdempotentReplay false on initial claim")
-	}
-	if claimResp.User.UID != "charlie" {
-		t.Errorf("expected UID charlie, got %s", claimResp.User.UID)
-	}
-	if claimResp.User.Email != claims.Email {
-		t.Errorf("expected email %s, got %s", claims.Email, claimResp.User.Email)
-	}
-	if claimResp.Credentials.ForgejoMCPToken == "" {
-		t.Errorf("expected non-empty ForgejoMCPToken")
-	}
-	if claimResp.Credentials.WireGuardConfig == "" {
-		t.Errorf("expected non-empty WireGuardConfig")
-	}
-}
-
-func TestClaim_IdempotentReplay(t *testing.T) {
-	mockProv := devprovisioner.NewMockProvisioner()
-	srv, secret := setupTestServer(t, mockProv, nil)
-	ts := httptest.NewServer(srv.Handler())
-	defer ts.Close()
-
-	tokenStr, _, err := invitedomain.GenerateToken(invitedomain.InviteRequest{
-		Email:       "dana@manova.space",
-		DisplayName: "Dana Scully",
-		Scope:       "core",
-		TTL:         24 * time.Hour,
-	}, secret)
-	if err != nil {
-		t.Fatalf("GenerateToken failed: %v", err)
-	}
-
-	claimReq := onboarddomain.ClaimRequest{
-		InviteToken:        tokenStr,
-		DesiredUID:         "dana",
-		SSHPublicKey:       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5... dana@device",
-		MachineFingerprint: "fingerprint-xyz",
-	}
-
-	idempotencyKey := "idemp-dana-unique-key-12345" // gitleaks:allow
-	reqBody, _ := json.Marshal(claimReq)
-
-	// First attempt
-	req1, _ := http.NewRequest("POST", ts.URL+"/api/v1/onboard/claim", bytes.NewReader(reqBody))
-	req1.Header.Set("Content-Type", "application/json")
-	req1.Header.Set("Idempotency-Key", idempotencyKey)
-
-	client := &http.Client{}
-	resp1, err := client.Do(req1)
-	if err != nil {
-		t.Fatalf("first request failed: %v", err)
-	}
-	defer resp1.Body.Close()
-
-	if resp1.StatusCode != http.StatusOK {
-		t.Fatalf("expected status 200, got %d", resp1.StatusCode)
-	}
-
-	var claimResp1 onboarddomain.ClaimResponse
-	_ = json.NewDecoder(resp1.Body).Decode(&claimResp1)
-	if claimResp1.IdempotentReplay {
-		t.Errorf("expected first response IdempotentReplay == false")
-	}
-
-	if len(mockProv.ProvisionCalls) != 1 {
-		t.Fatalf("expected exactly 1 provision call, got %d", len(mockProv.ProvisionCalls))
-	}
-
-	// Second attempt (Replay with same Idempotency-Key)
-	req2, _ := http.NewRequest("POST", ts.URL+"/api/v1/onboard/claim", bytes.NewReader(reqBody))
-	req2.Header.Set("Content-Type", "application/json")
-	req2.Header.Set("Idempotency-Key", idempotencyKey)
-
-	resp2, err := client.Do(req2)
-	if err != nil {
-		t.Fatalf("second request failed: %v", err)
-	}
-	defer resp2.Body.Close()
-
-	if resp2.StatusCode != http.StatusOK {
-		t.Fatalf("expected status 200 on replay, got %d", resp2.StatusCode)
-	}
-
-	var claimResp2 onboarddomain.ClaimResponse
-	_ = json.NewDecoder(resp2.Body).Decode(&claimResp2)
-	if !claimResp2.IdempotentReplay {
-		t.Errorf("expected second response IdempotentReplay == true")
-	}
-
-	if claimResp2.Credentials.ForgejoMCPToken != claimResp1.Credentials.ForgejoMCPToken {
-		t.Errorf("expected identical credentials on replay: %s vs %s",
-			claimResp2.Credentials.ForgejoMCPToken, claimResp1.Credentials.ForgejoMCPToken)
-	}
-
-	// Verify provisioner was NOT called a second time
-	if len(mockProv.ProvisionCalls) != 1 {
-		t.Errorf("expected provisioner to NOT be re-executed on idempotency replay, got call count %d", len(mockProv.ProvisionCalls))
-	}
-}
-
-func TestClaim_InvalidOrExpiredToken(t *testing.T) {
-	srv, secret := setupTestServer(t, nil, nil)
-	ts := httptest.NewServer(srv.Handler())
-	defer ts.Close()
-
-	client := &http.Client{}
-
-	// 1. Malformed token
-	badReq, _ := json.Marshal(onboarddomain.ClaimRequest{
-		InviteToken: "not-a-valid-token",
-		DesiredUID:  "bad",
-	})
-	r1, _ := http.NewRequest("POST", ts.URL+"/api/v1/onboard/claim", bytes.NewReader(badReq))
-	r1.Header.Set("Content-Type", "application/json")
-	resp1, err := client.Do(r1)
-	if err != nil {
-		t.Fatalf("request failed: %v", err)
-	}
-	defer resp1.Body.Close()
-	if resp1.StatusCode != http.StatusBadRequest && resp1.StatusCode != http.StatusUnauthorized {
-		t.Errorf("expected 400 or 401 for malformed token, got %d", resp1.StatusCode)
-	}
-
-	// 2. Expired token
-	expiredToken, _, _ := invitedomain.GenerateToken(invitedomain.InviteRequest{
-		Email: "expired@manova.space",
-		TTL:   -1 * time.Hour,
-	}, secret)
-
-	expReq, _ := json.Marshal(onboarddomain.ClaimRequest{
-		InviteToken: expiredToken,
-		DesiredUID:  "expired",
-	})
-	r2, _ := http.NewRequest("POST", ts.URL+"/api/v1/onboard/claim", bytes.NewReader(expReq))
-	r2.Header.Set("Content-Type", "application/json")
-	resp2, err := client.Do(r2)
-	if err != nil {
-		t.Fatalf("request failed: %v", err)
-	}
-	defer resp2.Body.Close()
-	if resp2.StatusCode != http.StatusUnauthorized {
-		t.Errorf("expected 401 Unauthorized for expired token, got %d", resp2.StatusCode)
-	}
-
-	// 3. Bad signature (signed with different key)
-	otherSecret := []byte("different-secret-key-32bytes-long!")
-	badSigToken, _, _ := invitedomain.GenerateToken(invitedomain.InviteRequest{
-		Email: "badsig@manova.space",
-		TTL:   24 * time.Hour,
-	}, otherSecret)
-
-	badSigReq, _ := json.Marshal(onboarddomain.ClaimRequest{
-		InviteToken: badSigToken,
-		DesiredUID:  "badsig",
-	})
-	r3, _ := http.NewRequest("POST", ts.URL+"/api/v1/onboard/claim", bytes.NewReader(badSigReq))
-	r3.Header.Set("Content-Type", "application/json")
-	resp3, err := client.Do(r3)
-	if err != nil {
-		t.Fatalf("request failed: %v", err)
-	}
-	defer resp3.Body.Close()
-	if resp3.StatusCode != http.StatusUnauthorized {
-		t.Errorf("expected 401 Unauthorized for bad signature, got %d", resp3.StatusCode)
-	}
-}
-
-func TestClaim_RevokedToken(t *testing.T) {
-	tempDir := t.TempDir()
-	storeFile := filepath.Join(tempDir, "invites.json")
-	store, err := invitefilestore.NewStore(storeFile)
-	if err != nil {
-		t.Fatalf("failed to create store: %v", err)
-	}
-
-	srv, secret := setupTestServer(t, nil, store)
-	ts := httptest.NewServer(srv.Handler())
-	defer ts.Close()
-
-	tokenStr, claims, err := invitedomain.GenerateToken(invitedomain.InviteRequest{
-		Email: "revoked@manova.space",
-		TTL:   24 * time.Hour,
-	}, secret)
-	if err != nil {
-		t.Fatalf("GenerateToken failed: %v", err)
-	}
-
-	// Save and revoke in store
-	_ = store.SaveInvite(&invitedomain.InviteRecord{
-		ID:        claims.ID,
-		Email:     claims.Email,
-		Token:     tokenStr,
-		Revoked:   false,
-		IssuedAt:  claims.IssuedAt,
-		ExpiresAt: claims.ExpiresAt,
-	})
-	_, err = store.RevokeInvite(claims.ID)
-	if err != nil {
-		t.Fatalf("RevokeInvite failed: %v", err)
-	}
-
-	claimReq := onboarddomain.ClaimRequest{
-		InviteToken: tokenStr,
-		DesiredUID:  "revokeduser",
-	}
-	reqBody, _ := json.Marshal(claimReq)
-	req, _ := http.NewRequest("POST", ts.URL+"/api/v1/onboard/claim", bytes.NewReader(reqBody))
-	req.Header.Set("Content-Type", "application/json")
-
-	client := &http.Client{}
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("claim failed: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("expected 403 Forbidden or 401 Unauthorized for revoked token, got %d", resp.StatusCode)
-	}
-}
-
-func TestClaim_RateLimiting(t *testing.T) {
-	prov := devprovisioner.NewMockProvisioner()
-	secret := testSecret()
-
-	cfg := ServerConfig{
-		Secret:           secret,
-		Provisioner:      prov,
-		RateLimit:        2, // Allow only 2 requests per interval
-		RateInterval:     time.Minute,
-		IdempotencyTTL:   time.Hour,
-		DisableRateLimit: false,
-	}
-
-	srv, err := NewServer(cfg)
-	if err != nil {
-		t.Fatalf("NewServer failed: %v", err)
-	}
-
-	ts := httptest.NewServer(srv.Handler())
-	defer ts.Close()
-
-	client := &http.Client{}
-
-	tokenStr, _, _ := invitedomain.GenerateToken(invitedomain.InviteRequest{
-		Email: "ratelimit@manova.space",
-		TTL:   time.Hour,
-	}, secret)
-
-	claimReq, _ := json.Marshal(onboarddomain.ClaimRequest{
-		InviteToken: tokenStr,
-		DesiredUID:  "ratelimited",
-	})
-
-	sendReq := func() int {
-		r, _ := http.NewRequest("POST", ts.URL+"/api/v1/onboard/claim", bytes.NewReader(claimReq))
-		r.Header.Set("Content-Type", "application/json")
-		resp, err := client.Do(r)
-		if err != nil {
-			t.Fatalf("request failed: %v", err)
-		}
-		defer resp.Body.Close()
-		return resp.StatusCode
-	}
-
-	// 1st request -> 200
-	if code := sendReq(); code != http.StatusOK {
-		t.Errorf("1st request expected 200, got %d", code)
-	}
-	// 2nd request -> 200
-	if code := sendReq(); code != http.StatusOK {
-		t.Errorf("2nd request expected 200, got %d", code)
-	}
-	// 3rd request -> 429 Too Many Requests
-	if code := sendReq(); code != http.StatusTooManyRequests {
-		t.Errorf("3rd request expected 429 Too Many Requests, got %d", code)
-	}
-}
-
-func TestClaim_ProvisionerFailure(t *testing.T) {
-	mockProv := devprovisioner.NewMockProvisioner()
-	mockProv.ProvisionFunc = func(ctx context.Context, req onboarddomain.ClaimRequest) (*onboarddomain.ClaimResponse, error) {
-		return nil, errors.New("upstream directory service unavailable")
-	}
-
-	srv, secret := setupTestServer(t, mockProv, nil)
-	ts := httptest.NewServer(srv.Handler())
-	defer ts.Close()
-
-	tokenStr, _, _ := invitedomain.GenerateToken(invitedomain.InviteRequest{
-		Email: "failtest@manova.space",
-		TTL:   time.Hour,
-	}, secret)
-
-	claimReq, _ := json.Marshal(onboarddomain.ClaimRequest{
-		InviteToken: tokenStr,
-		DesiredUID:  "failtest",
-	})
-
-	req, _ := http.NewRequest("POST", ts.URL+"/api/v1/onboard/claim", bytes.NewReader(claimReq))
-	req.Header.Set("Content-Type", "application/json")
-
-	client := &http.Client{}
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("request failed: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusInternalServerError {
-		t.Errorf("expected status 500 for provisioner failure, got %d", resp.StatusCode)
-	}
-}
-
-func TestClaim_InvalidJSON(t *testing.T) {
-	srv, _ := setupTestServer(t, nil, nil)
-	ts := httptest.NewServer(srv.Handler())
-	defer ts.Close()
-
-	req, _ := http.NewRequest("POST", ts.URL+"/api/v1/onboard/claim", bytes.NewBufferString("{not valid json"))
-	req.Header.Set("Content-Type", "application/json")
-
-	client := &http.Client{}
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("request failed: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("expected 400 Bad Request for malformed json, got %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusNotFound && resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("expected 404 or 405 for retired claim endpoint, got %d", resp.StatusCode)
 	}
 }
 
 func TestServer_StartAndShutdown(t *testing.T) {
-	prov := devprovisioner.NewDevProvisioner()
 	secret := testSecret()
 
 	srv, err := NewServer(ServerConfig{
 		Addr:             "127.0.0.1:0",
 		Secret:           secret,
-		Provisioner:      prov,
 		DisableRateLimit: true,
 	})
 	if err != nil {
@@ -672,8 +280,7 @@ func TestServer_AdminVerify_Errors(t *testing.T) {
 }
 
 func TestServer_InstallScript(t *testing.T) {
-	prov := devprovisioner.NewDevProvisioner()
-	srv, _ := setupTestServer(t, prov, nil)
+	srv, _ := setupTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -933,6 +540,7 @@ func TestServer_RateLimit_HardenedReverseProxy(t *testing.T) {
 		ChallengeManager: cm,
 		Mailer:           mockMailer,
 		TrustedProxies:   []string{"127.0.0.1/32"},
+		TrustCloudflare:  true,
 		RateLimit:        2, // 2 reqs per window
 		RateInterval:     time.Minute,
 		DisableRateLimit: false,
@@ -1089,12 +697,10 @@ func TestServer_Middleware_RequestIDAndStructuredLogging(t *testing.T) {
 	var logBuf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	prov := devprovisioner.NewMockProvisioner()
 	secret := testSecret()
 
 	srv, err := NewServer(ServerConfig{
 		Secret:           secret,
-		Provisioner:      prov,
 		DisableRateLimit: true,
 		Logger:           logger,
 	})
@@ -1151,26 +757,23 @@ func TestServer_Middleware_PanicRecovery(t *testing.T) {
 	var logBuf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
 
-	mockProv := devprovisioner.NewMockProvisioner()
-	mockProv.HealthFunc = func(ctx context.Context) error {
-		panic("database connection explosion")
-	}
-
 	secret := testSecret()
 	srv, err := NewServer(ServerConfig{
 		Secret:           secret,
-		Provisioner:      mockProv,
 		DisableRateLimit: true,
 		Logger:           logger,
 	})
 	if err != nil {
 		t.Fatalf("failed to create server: %v", err)
 	}
+	srv.mux.HandleFunc("GET /panic", func(w http.ResponseWriter, r *http.Request) {
+		panic("database connection explosion")
+	})
 
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	resp, err := http.Get(ts.URL + "/healthz")
+	resp, err := http.Get(ts.URL + "/panic")
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
@@ -1198,8 +801,7 @@ func TestServer_Middleware_PanicRecovery(t *testing.T) {
 }
 
 func TestHandleInstallScript_SetupAndOnboardRoutes(t *testing.T) {
-	prov := devprovisioner.NewDevProvisioner()
-	srv, _ := setupTestServer(t, prov, nil)
+	srv, _ := setupTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -1273,8 +875,8 @@ func TestHandleInstallScript_SetupAndOnboardRoutes(t *testing.T) {
 	}
 }
 
-func TestLandingHTML_DynamicOnboardingAndTOTPFeatures(t *testing.T) {
-	srv, _ := setupTestServer(t, nil, nil)
+func TestLandingHTML_DynamicOnboardingFeatures(t *testing.T) {
+	srv, _ := setupTestServer(t)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
@@ -1308,20 +910,17 @@ func TestLandingHTML_DynamicOnboardingAndTOTPFeatures(t *testing.T) {
 				t.Errorf("GET %s: landing HTML must not contain external scripts", route)
 			}
 
-			// 2. Verify dynamic DOM placeholders and hooks
+			// 2. Verify dynamic DOM placeholders and hooks (and retired TOTP UI is absent)
 			requiredHooks := []string{
 				`id="status-badge"`,
 				`id="hero-title"`,
 				`id="hero-lede"`,
-				`id="totp-section"`,
-				`id="totp-qr-container"`,
-				`id="totp-secret-val"`,
-				`id="copy-secret-btn"`,
 				`id="cmd-text"`,
 				`id="install-copy-btn"`,
 				`id="alt-cmd-box"`,
 				`id="alt-cmd-text"`,
 				`id="alt-copy-btn"`,
+				`rel="noopener noreferrer"`,
 			}
 
 			for _, hook := range requiredHooks {
@@ -1330,9 +929,8 @@ func TestLandingHTML_DynamicOnboardingAndTOTPFeatures(t *testing.T) {
 				}
 			}
 
-			// 3. Verify embedded pure-JS QR code generator
-			if !strings.Contains(html, "renderQRCodeSVG") {
-				t.Errorf("GET %s: landing HTML missing renderQRCodeSVG JS function", route)
+			if strings.Contains(html, `id="totp-section"`) {
+				t.Errorf("GET %s: landing HTML must not contain retired totp-section", route)
 			}
 
 			// 4. Verify base command and updated setup copy
@@ -1359,5 +957,83 @@ func TestEmbeddedInstallScriptMatchesRoot(t *testing.T) {
 	}
 	if !bytes.Equal(canonicalInstallScript, rootBytes) {
 		t.Fatalf("embedded pkg/onboard/infrastructure/server/install.sh differs from root install.sh")
+	}
+}
+
+func TestHandleAdminChallenge_UsesConfiguredServerHost(t *testing.T) {
+	mailer := &mockMailer{}
+	srv, err := NewServer(ServerConfig{
+		Secret:           testSecret(),
+		Mailer:           mailer,
+		ServerHost:       "orbit.manova.space",
+		DisableRateLimit: true,
+	})
+	if err != nil {
+		t.Fatalf("NewServer failed: %v", err)
+	}
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/admin/challenge", strings.NewReader(`{"email":"owner@manova.space"}`))
+	if err != nil {
+		t.Fatalf("NewRequest failed: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Host = "evil.example"
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST /api/v1/admin/challenge failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d", resp.StatusCode)
+	}
+	if len(mailer.sentChallenges) != 1 {
+		t.Fatalf("expected 1 challenge email, got %d", len(mailer.sentChallenges))
+	}
+	if mailer.sentChallenges[0].ServerHost != "orbit.manova.space" {
+		t.Errorf("expected ServerHost orbit.manova.space, got %q", mailer.sentChallenges[0].ServerHost)
+	}
+}
+
+func TestServer_TrustCloudflare_DisabledByDefault(t *testing.T) {
+	srv, err := NewServer(ServerConfig{
+		Secret:         testSecret(),
+		TrustedProxies: []string{"127.0.0.1/32"},
+		RateLimit:      1,
+		RateInterval:   time.Minute,
+	})
+	if err != nil {
+		t.Fatalf("NewServer failed: %v", err)
+	}
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1st request with spoofed CF-Connecting-IP 1.1.1.1 -> 200
+	req1, _ := http.NewRequest(http.MethodGet, ts.URL+"/healthz", nil)
+	req1.Header.Set("CF-Connecting-IP", "1.1.1.1")
+	resp1, err := http.DefaultClient.Do(req1)
+	if err != nil {
+		t.Fatalf("1st request failed: %v", err)
+	}
+	_ = resp1.Body.Close()
+	if resp1.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on 1st request, got %d", resp1.StatusCode)
+	}
+
+	// 2nd request with different CF-Connecting-IP 2.2.2.2 must still be rate-limited because CF header is ignored by default
+	req2, _ := http.NewRequest(http.MethodGet, ts.URL+"/healthz", nil)
+	req2.Header.Set("CF-Connecting-IP", "2.2.2.2")
+	resp2, err := http.DefaultClient.Do(req2)
+	if err != nil {
+		t.Fatalf("2nd request failed: %v", err)
+	}
+	_ = resp2.Body.Close()
+	if resp2.StatusCode != http.StatusTooManyRequests {
+		t.Errorf("expected 429 when CF-Connecting-IP is ignored (TrustCloudflare=false), got %d", resp2.StatusCode)
 	}
 }

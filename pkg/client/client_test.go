@@ -222,179 +222,6 @@ func TestClient_VerifyOwnerChallenge(t *testing.T) {
 	})
 }
 
-func TestClient_AdminStatus_And_RotateSecret(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-
-		if r.URL.Path == "/api/v1/admin/status" && r.Method == http.MethodGet {
-			_ = json.NewEncoder(w).Encode(AdminStatusResponse{
-				Verified:         true,
-				Email:            "owner@manova.space",
-				KeyFingerprint:   "sha256:xyz",
-				PermissionsValid: true,
-			})
-			return
-		}
-
-		if r.URL.Path == "/api/v1/admin/rotate-secret" && r.Method == http.MethodPost {
-			_ = json.NewEncoder(w).Encode(RotateSecretResponse{
-				Status:         "success",
-				Email:          "owner@manova.space",
-				KeyFingerprint: "sha256:newfingerprint",
-				RotatedAt:      time.Now().UTC(),
-			})
-			return
-		}
-
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer server.Close()
-
-	cli := NewClient(server.URL)
-	status, err := cli.AdminStatus(context.Background())
-	if err != nil {
-		t.Fatalf("AdminStatus failed: %v", err)
-	}
-	if !status.Verified || status.Email != "owner@manova.space" {
-		t.Fatalf("unexpected status: %+v", status)
-	}
-
-	rot, err := cli.RotateSecret(context.Background())
-	if err != nil {
-		t.Fatalf("RotateSecret failed: %v", err)
-	}
-	if rot.KeyFingerprint != "sha256:newfingerprint" {
-		t.Fatalf("unexpected rotate response: %+v", rot)
-	}
-}
-
-func TestClient_ClaimToken(t *testing.T) {
-	t.Run("success standard path", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodPost || r.URL.Path != "/api/v1/onboard/claim" {
-				t.Fatalf("unexpected method or path: %s %s", r.Method, r.URL.Path)
-			}
-
-			idempKey := r.Header.Get("Idempotency-Key")
-			if idempKey == "" {
-				t.Fatal("expected Idempotency-Key header")
-			}
-
-			var req ClaimRequest
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Fatalf("failed to decode request: %v", err)
-			}
-			if req.InviteToken != "manova-inv.test.sig" {
-				t.Fatalf("unexpected token: %s", req.InviteToken)
-			}
-
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(ClaimResponse{
-				Status: "success",
-				User: User{
-					UID:         "dev-user",
-					Email:       "dev@manova.space",
-					DisplayName: "Dev User",
-					Groups:      []string{"dev"},
-				},
-				Credentials: Credentials{
-					ForgejoUsername: "dev-user",
-					ForgejoMCPToken: "fjo_tok_123",
-					WireGuardConfig: "[Interface]\nAddress = 10.8.0.2/24",
-				},
-				Workspace: WorkspaceInfo{
-					GitRemoteBase:        "ssh://git@git.internal.manova.space/manova",
-					DefaultManifestScope: "core",
-				},
-			})
-		}))
-		defer server.Close()
-
-		cli := NewClient(server.URL)
-		resp, err := cli.ClaimToken(context.Background(), ClaimRequest{
-			InviteToken:        "manova-inv.test.sig",
-			DesiredUID:         "dev-user",
-			MachineFingerprint: "mach-1",
-		})
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if resp.User.UID != "dev-user" || resp.Credentials.ForgejoMCPToken != "fjo_tok_123" {
-			t.Fatalf("unexpected claim response: %+v", resp)
-		}
-	})
-
-	t.Run("conflict error 409", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusConflict)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"error": "user already exists",
-				"code":  409,
-			})
-		}))
-		defer server.Close()
-
-		cli := NewClient(server.URL)
-		_, err := cli.ClaimToken(context.Background(), ClaimRequest{
-			InviteToken: "manova-inv.test.sig",
-			DesiredUID:  "existing-user",
-		})
-		if err == nil {
-			t.Fatal("expected error, got nil")
-		}
-		var apiErr *APIError
-		if !errors.As(err, &apiErr) || apiErr.StatusCode != 409 {
-			t.Fatalf("expected 409 APIError, got %v", err)
-		}
-	})
-
-	t.Run("empty invite token", func(t *testing.T) {
-		cli := NewClient("http://localhost:8080")
-		_, err := cli.ClaimToken(context.Background(), ClaimRequest{})
-		if err == nil {
-			t.Fatal("expected error for empty invite token")
-		}
-	})
-}
-
-func TestClient_Rollback(t *testing.T) {
-	t.Run("success", func(t *testing.T) {
-		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodPost || r.URL.Path != "/api/v1/onboard/rollback" {
-				t.Fatalf("unexpected method/path: %s %s", r.Method, r.URL.Path)
-			}
-
-			var req RollbackRequest
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				t.Fatalf("failed to decode req: %v", err)
-			}
-			if req.UID != "dev-user" {
-				t.Fatalf("expected dev-user, got %s", req.UID)
-			}
-
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(RollbackResponse{
-				Status: "success",
-				UID:    req.UID,
-			})
-		}))
-		defer server.Close()
-
-		cli := NewClient(server.URL)
-		if err := cli.Rollback(context.Background(), "dev-user"); err != nil {
-			t.Fatalf("unexpected rollback error: %v", err)
-		}
-	})
-
-	t.Run("empty uid", func(t *testing.T) {
-		cli := NewClient("http://localhost:8080")
-		if err := cli.Rollback(context.Background(), "   "); err == nil {
-			t.Fatal("expected error for empty uid")
-		}
-	})
-}
-
 func TestClient_Health(t *testing.T) {
 	t.Run("success /healthz", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -605,7 +432,7 @@ func TestClient_PostWithoutIdempotencyKeyDoesNotRetryOn503(t *testing.T) {
 	}
 }
 
-func TestClient_ClaimTokenWithIdempotencyKeyRetriesOn503(t *testing.T) {
+func TestClient_IdempotencyKeyRetriesOn503(t *testing.T) {
 	var attempts int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if atomic.AddInt32(&attempts, 1) == 1 {
@@ -613,19 +440,19 @@ func TestClient_ClaimTokenWithIdempotencyKeyRetriesOn503(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(ClaimResponse{Status: "success"})
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "success"})
 	}))
 	defer server.Close()
 
 	cli := NewClient(server.URL, WithRetry(2, 5*time.Millisecond))
-	resp, err := cli.ClaimToken(context.Background(), ClaimRequest{
-		InviteToken:        "inv-1",
-		MachineFingerprint: "fp-1",
+	var resp map[string]string
+	err := cli.doRequest(context.Background(), http.MethodPost, "/test", map[string]string{"k": "v"}, &resp, map[string]string{
+		"Idempotency-Key": "key-1",
 	})
 	if err != nil {
 		t.Fatalf("expected retry success, got %v", err)
 	}
-	if resp.Status != "success" || atomic.LoadInt32(&attempts) != 2 {
+	if resp["status"] != "success" || atomic.LoadInt32(&attempts) != 2 {
 		t.Fatalf("unexpected resp=%+v attempts=%d", resp, atomic.LoadInt32(&attempts))
 	}
 }

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/manovaspace/orbit-cli/pkg/clierr"
 )
 
 // identityRun executes the CLI and returns its combined output.
@@ -267,11 +269,18 @@ func TestAdminCommandsJSON(t *testing.T) {
 
 	t.Run("totp", func(t *testing.T) {
 		out, err := identityRun(t, "admin", "totp", "reset", "user@manova.space", "--store", storePath, "--json")
-		if err != nil {
-			t.Fatalf("admin totp reset: %v\n%s", err, out)
+		if err == nil {
+			t.Fatalf("expected error for retired admin totp reset, got nil\n%s", out)
 		}
-		if !strings.Contains(string(decodeEnvelope(t, out).Data), `"recovery_code"`) {
-			t.Fatalf("unexpected data: %s", out)
+		if got := clierr.Code(err); got != clierr.CodeUsage {
+			t.Errorf("code = %q, want usage", got)
+		}
+		env := decodeEnvelope(t, out)
+		if env.OK || env.Error == nil || env.Error.Code != "usage" {
+			t.Fatalf("unexpected envelope: %+v", env)
+		}
+		if !strings.Contains(env.Error.Message, "retired") {
+			t.Errorf("message %q should mention retired", env.Error.Message)
 		}
 	})
 }

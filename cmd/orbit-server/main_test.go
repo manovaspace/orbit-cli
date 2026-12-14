@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,10 +14,6 @@ import (
 	"testing"
 	"time"
 
-	invitedomain "github.com/manovaspace/orbit-cli/pkg/invite/domain"
-	"github.com/manovaspace/orbit-cli/pkg/onboard/domain"
-	"github.com/manovaspace/orbit-cli/pkg/onboard/infrastructure/devprovisioner"
-	"github.com/manovaspace/orbit-cli/pkg/onboard/infrastructure/disabledprovisioner"
 	"github.com/manovaspace/orbit-cli/pkg/onboard/infrastructure/sqlite"
 	ownerdomain "github.com/manovaspace/orbit-cli/pkg/owner/domain"
 	ownerfilestore "github.com/manovaspace/orbit-cli/pkg/owner/infrastructure/filestore"
@@ -48,6 +43,9 @@ func TestServerCmd_Flags(t *testing.T) {
 		{"store", ""},
 		{"owner-store", ""},
 		{"db", ""},
+		{"server-host", ""},
+		{"trust-cloudflare", "false"},
+		{"allowed-admin-emails", "[]"},
 		{"dev", "false"},
 		{"version", "false"},
 	}
@@ -356,30 +354,6 @@ func TestResolveDevMode(t *testing.T) {
 	}
 }
 
-func TestSelectProvisioner(t *testing.T) {
-	ctx := context.Background()
-
-	// Production: refusing provisioner
-	prod := selectProvisioner(false)
-	if _, ok := prod.(*disabledprovisioner.Provisioner); !ok {
-		t.Fatalf("expected *disabledprovisioner.Provisioner in production mode, got %T", prod)
-	}
-	if _, err := prod.Provision(ctx, domain.ClaimRequest{DesiredUID: "alice"}); !errors.Is(err, disabledprovisioner.ErrUnavailable) {
-		t.Errorf("expected provision to be refused in production mode, got %v", err)
-	}
-	if err := prod.Rollback(ctx, "alice"); !errors.Is(err, disabledprovisioner.ErrUnavailable) {
-		t.Errorf("expected rollback to be refused in production mode, got %v", err)
-	}
-	if err := prod.Health(ctx); err != nil {
-		t.Errorf("expected health to stay ok in production mode, got %v", err)
-	}
-
-	// Dev: in-memory dev provisioner
-	if _, ok := selectProvisioner(true).(*devprovisioner.DevProvisioner); !ok {
-		t.Errorf("expected *devprovisioner.DevProvisioner in dev mode, got %T", selectProvisioner(true))
-	}
-}
-
 func TestServerCmd_ProductionFailsWithoutSigningSecret(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("ORBIT_SIGNING_SECRET", "")
@@ -409,18 +383,6 @@ func TestServer_E2E_FullLifecycle(t *testing.T) {
 	dbPath := filepath.Join(tempDir, "orbit.db")
 
 	secret := "test-secret-key-32bytes-long-12345" // gitleaks:allow
-	secretBytes := []byte(secret)
-
-	// 1. Generate an invite token
-	tok1, claims1, err := invitedomain.GenerateToken(invitedomain.InviteRequest{
-		Email:       "alice@manova.space",
-		DisplayName: "Alice",
-		Scope:       "orbit",
-		TTL:         24 * time.Hour,
-	}, secretBytes)
-	if err != nil {
-		t.Fatalf("failed to generate token: %v", err)
-	}
 
 	addr := getFreeLocalAddr(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -436,7 +398,9 @@ func TestServer_E2E_FullLifecycle(t *testing.T) {
 		"--db", dbPath,
 		"--signing-secret", secret,
 		"--trusted-proxies", "127.0.0.1/32,10.0.0.0/8",
-		"--dev", // claim flow exercises the in-memory dev provisioner
+		"--server-host", "orbit.manova.space",
+		"--allowed-admin-emails", "admin@manova.space",
+		"--dev",
 	})
 
 	errChan := make(chan error, 1)
@@ -447,7 +411,7 @@ func TestServer_E2E_FullLifecycle(t *testing.T) {
 	baseURL := fmt.Sprintf("http://%s", addr)
 	httpClient := &http.Client{Timeout: 2 * time.Second}
 
-	// 2. Wait for server to be healthy
+	// 1. Wait for server to be healthy
 	deadline := time.Now().Add(5 * time.Second)
 	healthy := false
 	for time.Now().Before(deadline) {
@@ -463,7 +427,7 @@ func TestServer_E2E_FullLifecycle(t *testing.T) {
 		t.Fatal("server failed to start and respond to /healthz")
 	}
 
-	// 3. Verify SQLite DB was created
+	// 2. Verify SQLite DB was created
 	if _, err := os.Stat(dbPath); os.IsNotExist(err) {
 		t.Fatalf("expected SQLite DB file at %s", dbPath)
 	}
@@ -475,101 +439,19 @@ func TestServer_E2E_FullLifecycle(t *testing.T) {
 	}
 	defer db.Close()
 
-	// Save active invite to SQLite
-	err = db.Invites().SaveInvite(context.Background(), &invitedomain.InviteRecord{
-		ID:        claims1.ID,
-		Email:     claims1.Email,
-		Token:     tok1,
-		Scope:     claims1.Scope,
-		ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
-	})
+	// 3. Verify retired /api/v1/onboard/claim endpoint is not served
+	reqRetired, _ := http.NewRequest("POST", baseURL+"/api/v1/onboard/claim", bytes.NewReader([]byte(`{}`)))
+	reqRetired.Header.Set("Content-Type", "application/json")
+	respRetired, err := httpClient.Do(reqRetired)
 	if err != nil {
-		t.Fatalf("failed to save invite to SQLite: %v", err)
+		t.Fatalf("retired claim request failed: %v", err)
+	}
+	_ = respRetired.Body.Close()
+	if respRetired.StatusCode != http.StatusNotFound && respRetired.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("expected 404 or 405 for retired /api/v1/onboard/claim, got %d", respRetired.StatusCode)
 	}
 
-	// Verify invite is queryable in SQLite
-	savedRec, err := db.Invites().GetInvite(context.Background(), claims1.ID)
-	if err != nil || savedRec == nil {
-		t.Fatalf("expected invite in DB: %v, rec: %+v", err, savedRec)
-	}
-	if savedRec.Email != "alice@manova.space" {
-		t.Errorf("expected email alice@manova.space, got %s", savedRec.Email)
-	}
-
-	// 4. Test HTTP claim with token
-	claimBody, _ := json.Marshal(domain.ClaimRequest{
-		InviteToken:        tok1,
-		DesiredUID:         "alice",
-		SSHPublicKey:       "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICustomAlicePublicKey alice@device",
-		MachineFingerprint: "alice-machine-1",
-	})
-	req, _ := http.NewRequest("POST", baseURL+"/api/v1/onboard/claim", bytes.NewReader(claimBody))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Idempotency-Key", "idemp-alice-e2e")
-
-	resp, err := httpClient.Do(req)
-	if err != nil || resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		t.Fatalf("claim failed: code %d, body: %s", resp.StatusCode, string(body))
-	}
-	var claimResp domain.ClaimResponse
-	_ = json.NewDecoder(resp.Body).Decode(&claimResp)
-	_ = resp.Body.Close()
-
-	if claimResp.Status != "success" || claimResp.User.UID != "alice" {
-		t.Errorf("unexpected claim response: %+v", claimResp)
-	}
-
-	// Test claim idempotency replay
-	reqReplay, _ := http.NewRequest("POST", baseURL+"/api/v1/onboard/claim", bytes.NewReader(claimBody))
-	reqReplay.Header.Set("Content-Type", "application/json")
-	reqReplay.Header.Set("Idempotency-Key", "idemp-alice-e2e")
-	respReplay, err := httpClient.Do(reqReplay)
-	if err != nil || respReplay.StatusCode != http.StatusOK {
-		t.Fatalf("replay failed: status %d", respReplay.StatusCode)
-	}
-	var claimRespReplay domain.ClaimResponse
-	_ = json.NewDecoder(respReplay.Body).Decode(&claimRespReplay)
-	_ = respReplay.Body.Close()
-	if !claimRespReplay.IdempotentReplay {
-		t.Errorf("expected IdempotentReplay == true on repeated claim")
-	}
-
-	// 5. Test Revocation Enforcement via SQLite Store
-	revokedToken, revokedClaims, err := invitedomain.GenerateToken(invitedomain.InviteRequest{
-		Email: "revoked@manova.space",
-		TTL:   24 * time.Hour,
-	}, secretBytes)
-	if err != nil {
-		t.Fatalf("failed to generate revoked token: %v", err)
-	}
-	err = db.Invites().SaveInvite(context.Background(), &invitedomain.InviteRecord{
-		ID:        revokedClaims.ID,
-		Email:     "revoked@manova.space",
-		Token:     revokedToken,
-		Revoked:   true,
-		ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
-	})
-	if err != nil {
-		t.Fatalf("failed to save revoked invite: %v", err)
-	}
-
-	claimRevBody, _ := json.Marshal(domain.ClaimRequest{
-		InviteToken: revokedToken,
-		DesiredUID:  "revokeduser",
-	})
-	reqRev, _ := http.NewRequest("POST", baseURL+"/api/v1/onboard/claim", bytes.NewReader(claimRevBody))
-	reqRev.Header.Set("Content-Type", "application/json")
-	respRev, err := httpClient.Do(reqRev)
-	if err != nil {
-		t.Fatalf("revoked claim request failed: %v", err)
-	}
-	if respRev.StatusCode != http.StatusForbidden {
-		t.Errorf("expected 403 Forbidden for revoked invite, got %d", respRev.StatusCode)
-	}
-	_ = respRev.Body.Close()
-
-	// 6. Test Admin Grant Creation and Verification with SQLite persistence
+	// 4. Test Admin Grant Creation and Verification with SQLite persistence
 	grantBody, _ := json.Marshal(map[string]interface{}{
 		"email":       "admin@manova.space",
 		"role":        "admin",

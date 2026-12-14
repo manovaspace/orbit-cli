@@ -486,9 +486,10 @@ func (s *Service) Grant(ctx context.Context, in GrantInput) (GrantResult, error)
 	expiresAt := s.now().Add(ttl)
 	if s.Server != nil {
 		registration, regErr := s.Server.CreateGrant(ctx, email, role, codeFormatted, rec.RootSigningSecret, ttl)
-		if regErr != nil && !in.Quiet {
-			fmt.Fprintf(s.errOut(), "  %s  Notice: server grant registration: %v\n", s.icon(s.UI.Info), regErr)
-		} else if regErr == nil && !registration.ExpiresAt.IsZero() {
+		if regErr != nil {
+			return GrantResult{}, withMessage(regErr, "failed to register grant on server")
+		}
+		if !registration.ExpiresAt.IsZero() {
 			expiresAt = registration.ExpiresAt
 		}
 	}
@@ -607,40 +608,9 @@ type ResetTOTPResult struct {
 	ExpiresIn    string `json:"expires_in"`
 }
 
-// ResetTOTP issues a fresh two-factor recovery code for a user.
-func (s *Service) ResetTOTP(_ context.Context, in ResetTOTPInput) (ResetTOTPResult, error) {
-	email := strings.ToLower(strings.TrimSpace(in.Email))
-	if email == "" || !strings.Contains(email, "@") {
-		return ResetTOTPResult{}, clierr.Usage(fmt.Sprintf("invalid email address %q", in.Email))
-	}
-
-	rec, err := s.Vault.Load()
-	if err != nil || rec == nil || !rec.IsVerified() {
-		return ResetTOTPResult{}, clierr.Auth("cannot reset TOTP: platform owner is not verified (run 'orbit admin init' first)")
-	}
-
-	code, err := domain.Generate8DigitCode()
-	if err != nil {
-		return ResetTOTPResult{}, clierr.Wrap(err, clierr.Failed("failed to generate recovery code"))
-	}
-
-	result := ResetTOTPResult{
-		Status:       "totp_reset",
-		Email:        email,
-		RecoveryCode: code,
-		ExpiresIn:    "15m",
-	}
-
-	if s.Out != nil {
-		fmt.Fprintln(s.out(), s.title("User TOTP Reset & Recovery Issued"))
-		fmt.Fprintf(s.out(), "  %s  %s\n\n", s.icon(s.UI.OK), s.success(fmt.Sprintf("TOTP successfully reset for %s", email)))
-		fmt.Fprintf(s.out(), "  %-22s %s\n", s.header("Recovery Code:"), s.bold(code))
-		fmt.Fprintf(s.out(), "  %-22s %s\n", s.header("Expires In:"), s.subtle("15 minutes"))
-		fmt.Fprintf(s.out(), "\n  %s %s\n", s.bold("Instructions:"), "")
-		fmt.Fprintf(s.out(), "    orbit admin init %s --code %s\n\n", email, code)
-	}
-
-	return result, nil
+// ResetTOTP is retired per ADR-069 (TOTP is no longer used for staff/admin recovery).
+func (s *Service) ResetTOTP(_ context.Context, _ ResetTOTPInput) (ResetTOTPResult, error) {
+	return ResetTOTPResult{}, clierr.Usage("orbit admin totp reset is retired (ADR-069): use 'orbit staff' or Keycloak admin recovery instead")
 }
 
 // withMessage prefixes msg while keeping the error's clierr code when it has one.
