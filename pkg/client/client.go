@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,7 +24,10 @@ const (
 	defaultBackoff    = 100 * time.Millisecond
 	defaultUserAgent  = "orbit-cli/1.0"
 	defaultServerBase = "http://localhost:8080"
+	maxResponseBytes  = 4 << 20 // 4 MiB
 )
+
+var errResponseTooLarge = fmt.Errorf("response body exceeds maximum allowed size (%d bytes)", maxResponseBytes)
 
 // Option configures a Client instance.
 type Option func(*Client)
@@ -120,14 +125,7 @@ type Client struct {
 
 // NewClient creates and initializes a new Client for communicating with the Orbit API server.
 func NewClient(baseURL string, opts ...Option) *Client {
-	cleanBase := strings.TrimSpace(baseURL)
-	if cleanBase == "" {
-		cleanBase = defaultServerBase
-	}
-	cleanBase = strings.TrimRight(cleanBase, "/")
-	if !strings.HasPrefix(cleanBase, "http://") && !strings.HasPrefix(cleanBase, "https://") {
-		cleanBase = "http://" + cleanBase
-	}
+	cleanBase := normalizeBaseURL(baseURL, defaultServerBase)
 
 	c := &Client{
 		baseURL:      cleanBase,
@@ -157,18 +155,10 @@ func (c *Client) BaseURL() string {
 }
 
 // SetBaseURL updates the configured base URL.
-func (c *Client) SetBaseURL(url string) {
+func (c *Client) SetBaseURL(rawURL string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	clean := strings.TrimSpace(url)
-	if clean == "" {
-		clean = defaultServerBase
-	}
-	clean = strings.TrimRight(clean, "/")
-	if !strings.HasPrefix(clean, "http://") && !strings.HasPrefix(clean, "https://") {
-		clean = "http://" + clean
-	}
-	c.baseURL = clean
+	c.baseURL = normalizeBaseURL(rawURL, defaultServerBase)
 }
 
 // InitiateOwnerChallenge dispatches an OTP challenge to the given owner email address.
@@ -358,19 +348,28 @@ func (c *Client) doRequest(ctx context.Context, method, path string, reqBody any
 			if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return ctx.Err()
 			}
+			if !isIdempotentRequest(method, extraHeaders) && !isDialError(err) {
+				return err
+			}
 			// Transient network error, retry
 			continue
 		}
 
-		respData, readErr := io.ReadAll(resp.Body)
+		respData, readErr := readLimitedBody(resp.Body)
 		_ = resp.Body.Close()
 		if readErr != nil {
+			if errors.Is(readErr, errResponseTooLarge) {
+				return readErr
+			}
 			lastErr = fmt.Errorf("failed to read response body: %w", readErr)
+			if !isIdempotentRequest(method, extraHeaders) {
+				return lastErr
+			}
 			continue
 		}
 
 		// Handle retryable status codes
-		if isRetriableStatusCode(resp.StatusCode) && attempt < maxAttempts-1 {
+		if isRetriableStatusCode(resp.StatusCode) && isIdempotentRequest(method, extraHeaders) && attempt < maxAttempts-1 {
 			retryAfter := extractRetryAfter(resp)
 			if retryAfter > 0 {
 				select {
@@ -409,6 +408,62 @@ func isRetriableStatusCode(code int) bool {
 		code == http.StatusBadGateway ||
 		code == http.StatusServiceUnavailable ||
 		code == http.StatusGatewayTimeout
+}
+
+func isIdempotentRequest(method string, extraHeaders map[string]string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodPut, http.MethodDelete:
+		return true
+	case http.MethodPost:
+		return strings.TrimSpace(extraHeaders["Idempotency-Key"]) != ""
+	default:
+		return false
+	}
+}
+
+func isDialError(err error) bool {
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && opErr.Op == "dial"
+}
+
+func normalizeBaseURL(raw, fallback string) string {
+	clean := strings.TrimSpace(raw)
+	if clean == "" {
+		clean = fallback
+	}
+	clean = strings.TrimRight(clean, "/")
+	if !strings.HasPrefix(clean, "http://") && !strings.HasPrefix(clean, "https://") {
+		if isLoopbackHost(clean) {
+			clean = "http://" + clean
+		} else {
+			clean = "https://" + clean
+		}
+	}
+	return clean
+}
+
+func isLoopbackHost(rawHostPort string) bool {
+	u, err := url.Parse("http://" + rawHostPort)
+	if err != nil {
+		return false
+	}
+	host := u.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func readLimitedBody(r io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxResponseBytes {
+		return nil, errResponseTooLarge
+	}
+	return data, nil
 }
 
 func extractRetryAfter(resp *http.Response) time.Duration {

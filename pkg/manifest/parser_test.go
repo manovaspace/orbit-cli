@@ -400,3 +400,115 @@ groups:
 		t.Errorf("expected git@github.com:inherited-repo.git, got %s", clientRepos[1].RemoteURL)
 	}
 }
+
+func TestParseRejectsUnsafePathsAndRemoteURLs(t *testing.T) {
+	cases := []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "dotdot escape",
+			yaml: `version: "1"
+groups:
+  orbit:
+    repositories:
+      - name: evil
+        path: "../escape"`,
+		},
+		{
+			name: "nested dotdot escape",
+			yaml: `version: "1"
+groups:
+  orbit:
+    path: "orbit"
+    repositories:
+      - name: evil
+        path: "a/../../escape"`,
+		},
+		{
+			name: "absolute path",
+			yaml: `version: "1"
+groups:
+  orbit:
+    repositories:
+      - name: evil
+        path: "/etc/passwd"`,
+		},
+		{
+			name: "dot path",
+			yaml: `version: "1"
+groups:
+  orbit:
+    repositories:
+      - name: evil
+        path: "."`,
+		},
+		{
+			name: "nul byte in path",
+			yaml: "version: \"1\"\ngroups:\n  orbit:\n    repositories:\n      - name: evil\n        path: \"foo\\0bar\"\n",
+		},
+		{
+			name: "ext remote url",
+			yaml: `version: "1"
+groups:
+  orbit:
+    repositories:
+      - name: evil
+        remote_url: "ext::sh -c id"`,
+		},
+		{
+			name: "leading dash remote url",
+			yaml: `version: "1"
+groups:
+  orbit:
+    repositories:
+      - name: evil
+        remote_url: "--upload-pack=evil"`,
+		},
+		{
+			name: "control char remote url",
+			yaml: "version: \"1\"\ngroups:\n  orbit:\n    repositories:\n      - name: evil\n        remote_url: \"https://example.com/repo\\n.git\"\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Parse([]byte(tc.yaml)); err == nil {
+				t.Fatalf("Parse(%s) expected error, got nil", tc.name)
+			}
+		})
+	}
+}
+
+func TestValidateRemoteURLStrict(t *testing.T) {
+	valid := []string{
+		"https://github.com/manovaspace/orbit-cli.git",
+		"ssh://git@git.internal.manova.space/manova/orbit-cli.git",
+		"git@github.com:manovaspace/orbit-cli.git",
+		"git@custom.internal:foo/bar.git",
+	}
+	for _, u := range valid {
+		if err := ValidateRemoteURLStrict(u); err != nil {
+			t.Errorf("ValidateRemoteURLStrict(%q) unexpected error: %v", u, err)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"   ",
+		"file:///tmp/repo.git",
+		"/tmp/repo.git",
+		"http://example.com/repo.git",
+		"git://example.com/repo.git",
+		"ext::sh -c id",
+		"--upload-pack=evil",
+		"https://",
+		"ssh://",
+		"https://example.com/repo\n.git",
+	}
+	for _, u := range invalid {
+		if err := ValidateRemoteURLStrict(u); err == nil {
+			t.Errorf("ValidateRemoteURLStrict(%q) expected error, got nil", u)
+		}
+	}
+}

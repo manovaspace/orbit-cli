@@ -53,7 +53,15 @@ func (rw *responseWriter) Unwrap() http.ResponseWriter {
 }
 
 // Logging returns a middleware that logs HTTP requests with structured JSON via log/slog.
+// By default it trusts no proxy headers and logs the direct peer IP from RemoteAddr.
 func Logging(logger *slog.Logger) func(http.Handler) http.Handler {
+	return LoggingWithProxies(logger, nil)
+}
+
+// LoggingWithProxies returns a logging middleware that honors X-Forwarded-For and
+// X-Real-IP only when the immediate peer IP matches trustedProxies.
+func LoggingWithProxies(logger *slog.Logger, trustedProxies []string) func(http.Handler) http.Handler {
+	trustedNets := parseTrustedCIDRs(trustedProxies)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			l := logger
@@ -73,7 +81,7 @@ func Logging(logger *slog.Logger) func(http.Handler) http.Handler {
 				reqID = r.Header.Get(RequestIDHeader)
 			}
 			traceID := GetTraceID(r.Context())
-			clientIP := extractClientIP(r)
+			clientIP := extractClientIP(r, trustedNets)
 
 			attrs := []any{
 				slog.String("request_id", reqID),
@@ -102,25 +110,93 @@ func Logging(logger *slog.Logger) func(http.Handler) http.Handler {
 	}
 }
 
-func extractClientIP(r *http.Request) string {
-	if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
-		return cfIP
+func parseTrustedCIDRs(cidrs []string) []*net.IPNet {
+	var nets []*net.IPNet
+	for _, raw := range cidrs {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if !strings.Contains(raw, "/") {
+			if ip := net.ParseIP(raw); ip != nil {
+				if ip.To4() != nil {
+					raw += "/32"
+				} else {
+					raw += "/128"
+				}
+			}
+		}
+		if _, ipNet, err := net.ParseCIDR(raw); err == nil && ipNet != nil {
+			nets = append(nets, ipNet)
+		}
 	}
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+	return nets
+}
+
+func isTrustedIP(ip net.IP, trustedNets []*net.IPNet) bool {
+	if ip == nil {
+		return false
+	}
+	for _, n := range trustedNets {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractClientIP(r *http.Request, trustedNets []*net.IPNet) string {
+	if r == nil || r.RemoteAddr == "" {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	remoteIP := net.ParseIP(host)
+	if remoteIP == nil {
+		return host
+	}
+
+	if !isTrustedIP(remoteIP, trustedNets) {
+		return remoteIP.String()
+	}
+
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 		parts := strings.Split(xff, ",")
-		if len(parts) > 0 && strings.TrimSpace(parts[0]) != "" {
-			return strings.TrimSpace(parts[0])
+		var ips []net.IP
+		for _, part := range parts {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			h, _, err := net.SplitHostPort(part)
+			if err != nil {
+				h = part
+			}
+			if p := net.ParseIP(h); p != nil {
+				ips = append(ips, p)
+			}
+		}
+		for i := len(ips) - 1; i >= 0; i-- {
+			if !isTrustedIP(ips[i], trustedNets) {
+				return ips[i].String()
+			}
+		}
+		if len(ips) > 0 {
+			return ips[0].String()
 		}
 	}
+
 	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-		return xri
-	}
-	if r.RemoteAddr != "" {
-		host, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err == nil {
-			return host
+		h, _, err := net.SplitHostPort(xri)
+		if err != nil {
+			h = xri
 		}
-		return r.RemoteAddr
+		if parsed := net.ParseIP(h); parsed != nil {
+			return parsed.String()
+		}
 	}
-	return ""
+
+	return remoteIP.String()
 }

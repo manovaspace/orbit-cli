@@ -141,8 +141,11 @@ func TestLogging(t *testing.T) {
 		)
 
 		req := httptest.NewRequest("GET", "/api/test", nil)
+		req.RemoteAddr = "192.0.2.1:1234"
 		req.Header.Set("User-Agent", "TestClient/1.0")
 		req.Header.Set("CF-Connecting-IP", "203.0.113.10")
+		req.Header.Set("X-Forwarded-For", "203.0.113.11")
+		req.Header.Set("X-Real-IP", "203.0.113.12")
 		req.Header.Set("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
 		rec := httptest.NewRecorder()
 
@@ -165,8 +168,8 @@ func TestLogging(t *testing.T) {
 		if entry["status"] != float64(200) {
 			t.Errorf("expected status 200, got %v", entry["status"])
 		}
-		if entry["client_ip"] != "203.0.113.10" {
-			t.Errorf("expected client_ip 203.0.113.10, got %v", entry["client_ip"])
+		if entry["client_ip"] != "192.0.2.1" {
+			t.Errorf("expected client_ip 192.0.2.1 (ignoring untrusted proxy headers), got %v", entry["client_ip"])
 		}
 		if entry["user_agent"] != "TestClient/1.0" {
 			t.Errorf("expected user_agent TestClient/1.0, got %v", entry["user_agent"])
@@ -269,6 +272,56 @@ func TestLogging(t *testing.T) {
 			t.Errorf("expected status 200, got %d", rec.Code)
 		}
 	})
+}
+
+func TestLoggingWithProxies(t *testing.T) {
+	run := func(trusted []string, remoteAddr string, headers map[string]string) string {
+		t.Helper()
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+		handler := middleware.LoggingWithProxies(logger, trusted)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+		req := httptest.NewRequest("GET", "/proxy-test", nil)
+		req.RemoteAddr = remoteAddr
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+
+		var entry map[string]interface{}
+		if err := json.Unmarshal(logBuf.Bytes(), &entry); err != nil {
+			t.Fatalf("failed to decode log JSON: %v", err)
+		}
+		ip, _ := entry["client_ip"].(string)
+		return ip
+	}
+
+	if got := run([]string{"127.0.0.1/32"}, "198.51.100.5:4321", map[string]string{
+		"X-Forwarded-For": "203.0.113.99",
+		"X-Real-IP":       "203.0.113.88",
+	}); got != "198.51.100.5" {
+		t.Errorf("untrusted peer: got %q, want 198.51.100.5", got)
+	}
+
+	if got := run([]string{"127.0.0.1/32", "10.0.0.0/8"}, "127.0.0.1:4321", map[string]string{
+		"X-Forwarded-For": "203.0.113.50, 10.0.0.2",
+	}); got != "203.0.113.50" {
+		t.Errorf("trusted peer XFF: got %q, want 203.0.113.50", got)
+	}
+
+	if got := run([]string{"127.0.0.1/32"}, "127.0.0.1:4321", map[string]string{
+		"X-Real-IP": "203.0.113.60",
+	}); got != "203.0.113.60" {
+		t.Errorf("trusted peer X-Real-IP: got %q, want 203.0.113.60", got)
+	}
+
+	if got := run([]string{"127.0.0.1/32"}, "127.0.0.1:4321", map[string]string{
+		"CF-Connecting-IP": "203.0.113.70",
+	}); got != "127.0.0.1" {
+		t.Errorf("trusted peer CF-Connecting-IP should not be trusted: got %q, want 127.0.0.1", got)
+	}
 }
 
 func TestRecovery(t *testing.T) {

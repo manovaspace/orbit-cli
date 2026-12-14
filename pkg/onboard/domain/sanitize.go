@@ -2,8 +2,11 @@ package domain
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
+
+var credentialedURLPattern = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^:\s/@"']*:)(?:[^@\s"']+)(@)`)
 
 // SanitizeSession returns a copy of s with every secret masked so it can be
 // shipped in a diagnostic bundle.
@@ -25,8 +28,14 @@ func SanitizeSession(s *SessionState) *SessionState {
 	if sanitized.WireGuardConfig != "" {
 		lines := strings.Split(sanitized.WireGuardConfig, "\n")
 		for i, l := range lines {
-			if strings.HasPrefix(strings.TrimSpace(l), "PrivateKey") {
-				lines[i] = "PrivateKey = [REDACTED]"
+			trimmed := strings.TrimSpace(l)
+			if k, _, ok := strings.Cut(trimmed, "="); ok {
+				switch strings.ToLower(strings.TrimSpace(k)) {
+				case "privatekey":
+					lines[i] = "PrivateKey = [REDACTED]"
+				case "presharedkey":
+					lines[i] = "PresharedKey = [REDACTED]"
+				}
 			}
 		}
 		sanitized.WireGuardConfig = strings.Join(lines, "\n")
@@ -38,7 +47,7 @@ func SanitizeSession(s *SessionState) *SessionState {
 // env-file body, keeping everything else readable.
 func SanitizeEnvContent(content string) string {
 	lines := strings.Split(content, "\n")
-	sensitiveKeys := []string{"KEY", "SECRET", "TOKEN", "PASSWORD", "PRIVATE", "AUTH"}
+	sensitiveKeys := []string{"KEY", "SECRET", "TOKEN", "PASSWORD", "PASS", "CREDENTIAL", "DSN", "PRIVATE", "AUTH"}
 	var result []string
 
 	for _, line := range lines {
@@ -60,10 +69,11 @@ func SanitizeEnvContent(content string) string {
 			if isSensitive {
 				result = append(result, fmt.Sprintf("%s=[REDACTED]", parts[0]))
 			} else {
-				result = append(result, line)
+				val := credentialedURLPattern.ReplaceAllString(parts[1], "${1}[REDACTED]${2}")
+				result = append(result, fmt.Sprintf("%s=%s", parts[0], val))
 			}
 		} else {
-			result = append(result, line)
+			result = append(result, credentialedURLPattern.ReplaceAllString(line, "${1}[REDACTED]${2}"))
 		}
 	}
 	return strings.Join(result, "\n")

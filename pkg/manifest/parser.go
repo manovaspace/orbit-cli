@@ -3,8 +3,10 @@ package manifest
 import (
 	"bytes"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -38,7 +40,115 @@ func Parse(data []byte) (*WorkspaceManifest, error) {
 		return nil, fmt.Errorf("failed to unmarshal workspace YAML: %w", err)
 	}
 
+	if err := m.validateTargets(); err != nil {
+		return nil, err
+	}
+
 	return &m, nil
+}
+
+var scpRemotePattern = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+:[^\s]+$`)
+
+// ValidateRemoteURLStrict enforces that a repository remote URL uses https://,
+// ssh://, or SCP-style user@host:path syntax, rejecting local paths, file://,
+// ext::, leading '-', and control characters.
+func ValidateRemoteURLStrict(rawURL string) error {
+	if err := validateRemoteURLBasic(rawURL); err != nil {
+		return err
+	}
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return fmt.Errorf("remote URL cannot be empty")
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "ssh://") {
+		u, err := url.Parse(trimmed)
+		if err != nil || u.Hostname() == "" {
+			return fmt.Errorf("invalid remote URL %q", rawURL)
+		}
+		return nil
+	}
+	if scpRemotePattern.MatchString(trimmed) && !strings.Contains(trimmed, "://") {
+		return nil
+	}
+	return fmt.Errorf("remote URL %q must use https://, ssh://, or git@host:path", rawURL)
+}
+
+func validateRepoPath(raw string) (string, error) {
+	if strings.ContainsRune(raw, '\x00') {
+		return "", fmt.Errorf("repository path contains NUL byte")
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("repository path cannot be empty")
+	}
+	if filepath.IsAbs(trimmed) || strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "\\") {
+		return "", fmt.Errorf("repository path %q must be relative to workspace root", raw)
+	}
+	clean := filepath.Clean(trimmed)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) || strings.HasPrefix(clean, "../") {
+		return "", fmt.Errorf("repository path %q escapes workspace root", raw)
+	}
+	return clean, nil
+}
+
+func validateRemoteURLBasic(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("remote URL %q contains control character", raw)
+		}
+	}
+	trimmed := strings.TrimSpace(raw)
+	if strings.HasPrefix(trimmed, "-") {
+		return fmt.Errorf("remote URL %q must not start with '-'", raw)
+	}
+	if strings.HasPrefix(strings.ToLower(trimmed), "ext::") {
+		return fmt.Errorf("remote URL %q uses forbidden ext:: helper", raw)
+	}
+	return nil
+}
+
+func (m *WorkspaceManifest) validateTargets() error {
+	for groupKey, group := range m.Groups {
+		if group.Path != "" {
+			if _, err := validateRepoPath(group.Path); err != nil {
+				return fmt.Errorf("group %q: %w", groupKey, err)
+			}
+		}
+		for _, repo := range group.Repositories {
+			if repo.Path != "" {
+				if _, err := validateRepoPath(repo.Path); err != nil {
+					return fmt.Errorf("repo %q: %w", repo.Name, err)
+				}
+			}
+		}
+		for clientKey, client := range group.Clients {
+			if client.Path != "" {
+				if _, err := validateRepoPath(client.Path); err != nil {
+					return fmt.Errorf("client %q: %w", clientKey, err)
+				}
+			}
+			for _, repo := range client.Repositories {
+				if repo.Path != "" {
+					if _, err := validateRepoPath(repo.Path); err != nil {
+						return fmt.Errorf("repo %q: %w", repo.Name, err)
+					}
+				}
+			}
+		}
+	}
+	for _, target := range m.AllRepos() {
+		if _, err := validateRepoPath(target.Path); err != nil {
+			return fmt.Errorf("repo %q: %w", target.Name, err)
+		}
+		if err := validateRemoteURLBasic(target.RemoteURL); err != nil {
+			return fmt.Errorf("repo %q: %w", target.Name, err)
+		}
+	}
+	return nil
 }
 
 // AllRepos returns all repositories defined across all groups and clients in the manifest.

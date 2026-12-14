@@ -122,7 +122,7 @@ func TestSanitizeSessionMasksSecrets(t *testing.T) {
 	s := &domain.SessionState{
 		InviteToken:     "orbit-inv.eyJhbGciOiJIUzI1NiJ9.signature",
 		ForgejoToken:    "fjo_tok_super_secret",
-		WireGuardConfig: "[Interface]\nPrivateKey = secret\nAddress = 10.8.0.5/24\n",
+		WireGuardConfig: "[Interface]\nPrivateKey = secret\nAddress = 10.8.0.5/24\n[Peer]\nPresharedKey = psk_secret\nprivatekey=lower_secret\n",
 	}
 	got := domain.SanitizeSession(s)
 	if strings.Contains(got.ForgejoToken, "super_secret") {
@@ -135,7 +135,10 @@ func TestSanitizeSessionMasksSecrets(t *testing.T) {
 		t.Errorf("invite token not masked: %s", got.InviteToken)
 	}
 	if strings.Contains(got.WireGuardConfig, "secret") {
-		t.Errorf("VPN private key not masked: %s", got.WireGuardConfig)
+		t.Errorf("VPN private/preshared key not masked: %s", got.WireGuardConfig)
+	}
+	if !strings.Contains(got.WireGuardConfig, "PresharedKey = [REDACTED]") {
+		t.Errorf("PresharedKey mask missing: %s", got.WireGuardConfig)
 	}
 	if !strings.Contains(got.WireGuardConfig, "Address = 10.8.0.5/24") {
 		t.Errorf("non-secret VPN lines must stay: %s", got.WireGuardConfig)
@@ -150,12 +153,41 @@ func TestSanitizeSessionMasksSecrets(t *testing.T) {
 }
 
 func TestSanitizeEnvContentMasksSensitiveValues(t *testing.T) {
-	in := "FORGEJO_TOKEN=fjo_tok_secret\nPORT=10000\n# comment\nAPI_PASSWORD=hunter2\nPLAIN=value\n"
+	in := strings.Join([]string{
+		"FORGEJO_TOKEN=fjo_tok_secret",
+		"PORT=10000",
+		"# comment",
+		"API_PASSWORD=hunter2",
+		"DB_PASS=shortpw",
+		"AWS_CREDENTIAL=cred_val",
+		"DATABASE_DSN=postgres://u:p@host/db",
+		"DATABASE_URL=postgres://user:supersecret@db.internal:5432/app",
+		`REDIS_URL="redis://:pass123@localhost:6379/0"`,
+		"PUBLIC_URL=https://example.com/path",
+		"PLAIN=value",
+	}, "\n") + "\n"
 	out := domain.SanitizeEnvContent(in)
 
-	for _, want := range []string{"FORGEJO_TOKEN=[REDACTED]", "PORT=10000", "# comment", "API_PASSWORD=[REDACTED]", "PLAIN=value"} {
+	for _, want := range []string{
+		"FORGEJO_TOKEN=[REDACTED]",
+		"PORT=10000",
+		"# comment",
+		"API_PASSWORD=[REDACTED]",
+		"DB_PASS=[REDACTED]",
+		"AWS_CREDENTIAL=[REDACTED]",
+		"DATABASE_DSN=[REDACTED]",
+		"DATABASE_URL=postgres://user:[REDACTED]@db.internal:5432/app",
+		`REDIS_URL="redis://:[REDACTED]@localhost:6379/0"`,
+		"PUBLIC_URL=https://example.com/path",
+		"PLAIN=value",
+	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("sanitized env missing %q:\n%s", want, out)
+		}
+	}
+	for _, secret := range []string{"shortpw", "cred_val", "supersecret", "pass123"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("sanitized env leaked secret %q:\n%s", secret, out)
 		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -73,14 +74,7 @@ type StaffResetResult struct {
 
 // NewStaffClient builds a client for the staff control plane.
 func NewStaffClient(baseURL, secret string) *StaffClient {
-	clean := strings.TrimSpace(baseURL)
-	if clean == "" {
-		clean = defaultStaffURL
-	}
-	clean = strings.TrimRight(clean, "/")
-	if !strings.HasPrefix(clean, "http://") && !strings.HasPrefix(clean, "https://") {
-		clean = "https://" + clean
-	}
+	clean := normalizeBaseURL(baseURL, defaultStaffURL)
 	return &StaffClient{
 		baseURL:    clean,
 		secret:     secret,
@@ -112,8 +106,12 @@ func (c *StaffClient) List(ctx context.Context) ([]StaffMember, error) {
 
 // Get GETs /api/v1/staff/{uid}.
 func (c *StaffClient) Get(ctx context.Context, uid string) (*StaffMember, error) {
+	p, err := staffPath(uid)
+	if err != nil {
+		return nil, err
+	}
 	var out StaffMember
-	if err := c.do(ctx, http.MethodGet, staffPath(uid), nil, &out, nil); err != nil {
+	if err := c.do(ctx, http.MethodGet, p, nil, &out, nil); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -121,8 +119,12 @@ func (c *StaffClient) Get(ctx context.Context, uid string) (*StaffMember, error)
 
 // Update PATCHes /api/v1/staff/{uid}.
 func (c *StaffClient) Update(ctx context.Context, uid string, in StaffUpdateInput) (*StaffMember, error) {
+	p, err := staffPath(uid)
+	if err != nil {
+		return nil, err
+	}
 	var out StaffMember
-	if err := c.do(ctx, http.MethodPatch, staffPath(uid), in, &out, nil); err != nil {
+	if err := c.do(ctx, http.MethodPatch, p, in, &out, nil); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -130,22 +132,38 @@ func (c *StaffClient) Update(ctx context.Context, uid string, in StaffUpdateInpu
 
 // Disable POSTs /api/v1/staff/{uid}/disable.
 func (c *StaffClient) Disable(ctx context.Context, uid string) error {
-	return c.do(ctx, http.MethodPost, staffPath(uid)+"/disable", nil, nil, nil)
+	p, err := staffPath(uid)
+	if err != nil {
+		return err
+	}
+	return c.do(ctx, http.MethodPost, p+"/disable", nil, nil, nil)
 }
 
 // Enable POSTs /api/v1/staff/{uid}/enable.
 func (c *StaffClient) Enable(ctx context.Context, uid string) error {
-	return c.do(ctx, http.MethodPost, staffPath(uid)+"/enable", nil, nil, nil)
+	p, err := staffPath(uid)
+	if err != nil {
+		return err
+	}
+	return c.do(ctx, http.MethodPost, p+"/enable", nil, nil, nil)
 }
 
 // Delete DELETEs /api/v1/staff/{uid}.
 func (c *StaffClient) Delete(ctx context.Context, uid string) error {
-	return c.do(ctx, http.MethodDelete, staffPath(uid), nil, nil, nil)
+	p, err := staffPath(uid)
+	if err != nil {
+		return err
+	}
+	return c.do(ctx, http.MethodDelete, p, nil, nil, nil)
 }
 
 // ResetPassword POSTs reset-password with legacy ldap/mailbox targets. Both
 // targets rotate the shared LLDAP password used for staff SSO and mail.
 func (c *StaffClient) ResetPassword(ctx context.Context, uid string, ldap, mailbox bool) (*StaffResetResult, error) {
+	p, err := staffPath(uid)
+	if err != nil {
+		return nil, err
+	}
 	targets := make([]string, 0, 2)
 	if ldap {
 		targets = append(targets, "ldap")
@@ -158,14 +176,21 @@ func (c *StaffClient) ResetPassword(ctx context.Context, uid string, ldap, mailb
 	}
 	body := map[string][]string{"targets": targets}
 	var out StaffResetResult
-	if err := c.do(ctx, http.MethodPost, staffPath(uid)+"/reset-password", body, &out, nil); err != nil {
+	if err := c.do(ctx, http.MethodPost, p+"/reset-password", body, &out, nil); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
-func staffPath(uid string) string {
-	return "/api/v1/staff/" + strings.TrimSpace(uid)
+func staffPath(uid string) (string, error) {
+	trimmed := strings.TrimSpace(uid)
+	if trimmed == "" {
+		return "", fmt.Errorf("uid cannot be empty")
+	}
+	if strings.ContainsAny(trimmed, "/\\?#\r\n\x00") || strings.Contains(trimmed, "..") {
+		return "", fmt.Errorf("invalid uid %q", uid)
+	}
+	return "/api/v1/staff/" + url.PathEscape(trimmed), nil
 }
 
 func (c *StaffClient) do(ctx context.Context, method, path string, reqBody, respBody any, extra map[string]string) error {
@@ -203,7 +228,7 @@ func (c *StaffClient) do(ctx context.Context, method, path string, reqBody, resp
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBytes, err := io.ReadAll(resp.Body)
+	respBytes, err := readLimitedBody(resp.Body)
 	if err != nil {
 		return err
 	}
