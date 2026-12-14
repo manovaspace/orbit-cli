@@ -1,6 +1,6 @@
 ---
 title: Platform Ownership Verification & Email Delivery
-description: Complete guide to Orbit dual-binary architecture (orbit client vs orbit-server daemon), pure API client workflow, out-of-band email OTP challenges (/api/v1/admin/challenge), cryptographic root-of-trust vault sealing, and container/systemd deployments.
+description: Complete guide to Orbit dual-binary architecture (orbit client vs orbit-server daemon), pure API client workflow, out-of-band email OTP challenges (/api/v1/admin/challenge), installer serving (/install.sh), and cryptographic root-of-trust vault sealing.
 ---
 
 # Platform Ownership Verification & Email Delivery
@@ -15,12 +15,12 @@ Treat sections below as the **intended** `orbit-server` design. As of this writi
 
 | Topic | What the code does |
 | --- | --- |
-| Default URL `https://orbit.manova.space` | Caddy → **`orbit-api-gateway:10120`**, not `orbit-server` |
-| Gateway `POST …/ownership/challenge` | In-memory OTP only — **no SMTP / no notifications** |
+| Default URL `https://orbit.manova.space` | Caddy → **`manova-orbit-server:10015`** for `/install.sh` and owner OTP; `orbit-api-gateway:10120` is retired from duplicate ownership routes |
+| `orbit-server` scope | Slim edge daemon serving `/install.sh`, `/healthz`, and owner OTP challenge/verify. `/claim` and `/api/v1/dev/onboard/rollback` are retired. |
 | `orbit admin init` after verify | Generates a **new** local secret; does not import the server fingerprint |
 | `orbit admin status` / `rotate-secret` / `verify` | Local vault only (`verify` is hermetic; it does not call the API) |
 | `orbit invite create` | Signs locally from `owner.json` and SMTP-sends from the workstation (not the Orbit HTTPS API) |
-| `orbit staff` | HMAC client to `https://staff.internal.manova.space` (`ORBIT_STAFF_URL`); needs verified `owner.json`. Includes `recreate` and `reset-password --totp`. Server not live. |
+| `orbit staff` | HMAC client to `https://staff.internal.manova.space` (`ORBIT_STAFF_URL`, **live** `orbit-staff` service); needs verified `owner.json`. |
 
 ---
 
@@ -29,7 +29,7 @@ Treat sections below as the **intended** `orbit-server` design. As of this writi
 Orbit uses a **dual-binary architecture** that decouples developer workstation tools from server infrastructure:
 
 - **Developer Workstations (`orbit`)**: The CLI used by developers and administrators for local development (`orbit dev`), workspace setup (`orbit setup`), invitation management (`orbit invite`), staff directory (`orbit staff`), and platform administrative initialization (`orbit admin init`). Workstations do not hold lldap or Stalwart *admin* credentials. **Exception:** `orbit invite create` SMTP-sends from this machine unless `--no-send`.
-- **Server Infrastructure (`orbit-server`)**: The dedicated, headless HTTP edge daemon running on production or staging servers (bare metal, systemd, or containerized). It holds Stalwart SMTP credentials, handles OTP challenge lifecycles with rate limiting, verifies administrator ownership, and provisions developer claims.
+- **Server Infrastructure (`orbit-server`)**: The dedicated, headless HTTP edge daemon running on `manova-orbit-server:10015`. It serves `/install.sh`, holds Stalwart SMTP credentials, and handles owner OTP challenge lifecycles with rate limiting and expiration. Developer `/claim` provisioning and `/rollback` are retired.
 
 ### Architecture Highlights
 
@@ -41,19 +41,19 @@ Orbit uses a **dual-binary architecture** that decouples developer workstation t
 
 ### End-to-End Ownership Verification Flow
 
-**Today (code):** Caddy on `https://orbit.manova.space` terminates at **orbit-api-gateway**. The challenge OTP is **in-memory on the gateway** — it is not emailed. `orbit admin verify` is hermetic/local and does not call the API. After a successful local verify, the CLI seals a **new** `owner.json` secret.
+**Current scope:** `orbit-server` (`manova-orbit-server:10015`) serves `/install.sh` and owner OTP (`POST /api/v1/admin/challenge` → Stalwart SMTP). `orbit admin verify` is hermetic/local and seals `owner.json`.
 
 ```text
 ┌──────────────┐         ┌───────────────┐         ┌─────────────────────────┐
-│   Operator   │         │   Orbit CLI   │         │ orbit.manova.space      │
-│  (Terminal)  │         │ (orbit admin) │         │ (api-gateway, in-memory │
-└──────┬───────┘         └───────┬───────┘         │  OTP — no SMTP)         │
+│   Operator   │         │   Orbit CLI   │         │ manova-orbit-server     │
+│  (Terminal)  │         │ (orbit admin) │         │ (:10015, /install.sh +  │
+└──────┬───────┘         └───────┬───────┘         │  owner OTP via SMTP)    │
        │                         │                 └────────────┬────────────┘
        │  orbit admin init       │                              │
        ├────────────────────────>│                              │
-       │                         │ POST …/ownership/challenge   │
+       │                         │ POST /api/v1/admin/challenge │
        │                         ├─────────────────────────────>│
-       │                         │ 200 OK (OTP stored in RAM)   │
+       │                         │ 200 OK (OTP emailed via SMTP)│
        │                         │<─────────────────────────────┤
        │ Prompts for 6-digit OTP │                              │
        │<────────────────────────┤                              │
@@ -65,22 +65,20 @@ Orbit uses a **dual-binary architecture** that decouples developer workstation t
        │<────────────────────────┤                              │
 ```
 
-**Intended later:** `orbit-server` holds Stalwart SMTP and emails the OTP (`POST /api/v1/admin/challenge` → mail). Until that ships, do not expect a challenge email.
-
 ---
 
 ## 2. Server Edge Daemon (`orbit-server`)
 
-The `orbit-server` daemon runs the HTTP onboarding API, handles developer claim requests, manages challenge lifecycles, and dispatches transactional emails via SMTP.
+The `orbit-server` daemon runs on `manova-orbit-server:10015`, serves the workstation installer (`/install.sh`), manages owner OTP challenge lifecycles, and dispatches transactional emails via SMTP. (`/claim` and `/rollback` provisioning endpoints are retired.)
 
 ### Starting the Server Daemon Directly
 
 `orbit-server` runs in **production mode** by default. In production mode:
 
 - A signing secret is required. Resolution order: `--signing-secret`, `$ORBIT_SIGNING_SECRET`, then the sealed owner vault. If none is set, startup fails with `no signing secret configured: ...`. There is no fallback secret.
-- Provisioning is disabled. `POST /api/v1/onboard/claim` returns `500` with `provisioning is not available on this server`. `/healthz` stays `200`.
+- `/healthz` returns `200`, and `/install.sh` serves the workstation installer script.
 
-`--dev` (or `ORBIT_SERVER_DEV=1`; the flag wins over the env var) enables development defaults: the in-memory dev provisioner and the insecure fallback signing secret. Never use it on a shared or production host.
+`--dev` (or `ORBIT_SERVER_DEV=1`; the flag wins over the env var) enables development defaults, including the fallback signing secret. Never use it on a shared or production host.
 
 ```bash
 # Production: signing secret from the environment or sealed owner vault
@@ -311,9 +309,11 @@ Validates the provided 6-digit OTP code against the active challenge for the ema
 
 | Endpoint | Method | Purpose |
 |---|---|---|
-| `/healthz` or `/health` | `GET` | Server liveness and provisioner health probe |
-| `/v1/onboard/claim` | `POST` | Claim developer invitation token & provision workspace |
-| `/api/v1/dev/onboard/rollback` | `POST` | Rollback provisioned developer workspace |
+| `/healthz` or `/health` | `GET` | Server liveness probe |
+| `/install.sh` | `GET` | Workstation `orbit` installer script |
+
+> [!NOTE]
+> Legacy `/v1/onboard/claim`, `/api/v1/onboard/claim`, and `/api/v1/dev/onboard/rollback` routes are retired.
 
 ---
 
@@ -382,7 +382,7 @@ orbit config set custom.team.lead "Alireza"
 
 # Inspect active file path
 orbit config path
-# Output: /home/opmc/.config/orbit/config.yaml
+# Output: ~/.config/orbit/config.yaml
 
 # List all resolved configurations with provenance sources
 orbit config list
@@ -505,7 +505,7 @@ Output (standard envelope, schema version 1):
     "display_name": "Alireza",
     "verified_at": "2026-08-27T14:00:00Z",
     "key_fingerprint": "<key-fingerprint>",
-    "vault_location": "/home/opmc/.config/orbit/owner.json",
+    "vault_location": "~/.config/orbit/owner.json",
     "vault_permissions": "0600 (secure)",
     "permissions_valid": true,
     "mail_host": "mail.manova.space:587"
