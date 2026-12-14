@@ -16,3 +16,4 @@ main.go 5  # Exempt: interactive prompts and diagnostics, not command results
 setup.go 6  # Exempt: interactive prompts (project choice, apply confirmation) and the prompt list
 sync.go 1  # Exempt: one stderr diagnostic for go.work refresh findings in --json mode
 ui.go 4  # Exempt: interactive prompts and diagnostics, not command results
+update.go 1  # Exempt: one stderr diagnostic for go.work refresh findings in --json mode
