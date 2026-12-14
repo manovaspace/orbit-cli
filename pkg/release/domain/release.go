@@ -4,6 +4,7 @@ package domain
 import (
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 
 	prdomain "github.com/manovaspace/orbit-cli/pkg/pr/domain"
@@ -149,14 +150,19 @@ func ReplaceDatabaseName(rawURL, database string) (string, error) {
 	return parsed.String(), nil
 }
 
-// Redact replaces every secret value in text with a placeholder. It is used on
-// command output so a URL or password never reaches the terminal.
+// Redact replaces every non-empty secret value in text with a placeholder. It is used on
+// command output so a URL or password never reaches the terminal. Short secrets are redacted
+// too: a length floor lets a short password pass through unchanged. Longer secrets run first
+// so a short value cannot partially consume a longer secret that contains it.
 func Redact(text string, secrets []string) string {
+	values := make([]string, 0, len(secrets))
 	for _, secret := range secrets {
-		secret = strings.TrimSpace(secret)
-		if len(secret) < 8 {
-			continue
+		if secret = strings.TrimSpace(secret); secret != "" {
+			values = append(values, secret)
 		}
+	}
+	sort.SliceStable(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
+	for _, secret := range values {
 		text = strings.ReplaceAll(text, secret, "<redacted>")
 	}
 	return text
