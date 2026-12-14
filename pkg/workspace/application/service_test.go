@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -87,20 +88,31 @@ func (g *fakeGit) Clone(_ context.Context, dir, remoteURL, dest string) (string,
 type fakeFS struct {
 	entries  map[string]bool // path -> isDir
 	children map[string][]string
+	statErr  map[string]error
 
-	tempDir string
-	tempErr error
-	copyErr error
+	tempDir   string
+	tempErr   error
+	tempSeq   int
+	copyErr   error
+	renameErr error
 
 	removed []string
 	copies  map[string]string
 }
 
 func newFakeFS() *fakeFS {
-	return &fakeFS{entries: map[string]bool{}, children: map[string][]string{}, copies: map[string]string{}}
+	return &fakeFS{
+		entries:  map[string]bool{},
+		children: map[string][]string{},
+		statErr:  map[string]error{},
+		copies:   map[string]string{},
+	}
 }
 
 func (f *fakeFS) Stat(path string) (FileInfo, bool, error) {
+	if err, ok := f.statErr[path]; ok {
+		return FileInfo{}, false, err
+	}
 	isDir, ok := f.entries[path]
 	if !ok {
 		return FileInfo{}, false, nil
@@ -118,8 +130,35 @@ func (f *fakeFS) TempDir(string) (string, error) {
 	return f.tempDir, f.tempErr
 }
 
+func (f *fakeFS) TempDirIn(dir, pattern string) (string, error) {
+	if f.tempErr != nil {
+		return "", f.tempErr
+	}
+	f.tempSeq++
+	p := filepath.Join(dir, fmt.Sprintf("%s-%d", strings.TrimSuffix(pattern, "*"), f.tempSeq))
+	f.entries[p] = true
+	return p, nil
+}
+
 func (f *fakeFS) RemoveAll(path string) error {
 	f.removed = append(f.removed, path)
+	delete(f.entries, path)
+	delete(f.copies, path)
+	return nil
+}
+
+func (f *fakeFS) Rename(oldpath, newpath string) error {
+	if f.renameErr != nil {
+		return f.renameErr
+	}
+	if isDir, ok := f.entries[oldpath]; ok {
+		f.entries[newpath] = isDir
+		delete(f.entries, oldpath)
+	}
+	if src, ok := f.copies[oldpath]; ok {
+		f.copies[newpath] = src
+		delete(f.copies, oldpath)
+	}
 	return nil
 }
 
@@ -173,12 +212,15 @@ groups:
 	m := parseManifest(t, yaml)
 	fs := newFakeFS()
 	fs.entries["/ws/workspace.yaml"] = false
+	fs.entries["/ws/.git"] = true
 	fs.entries["/ws/clean"] = true
+	fs.entries["/ws/clean/.git"] = true
 	fs.entries["/ws/dirty"] = true
+	fs.entries["/ws/dirty/.git"] = true
 	fs.entries["/ws/gitless"] = true
 
 	git := &fakeGit{
-		workTree: map[string]bool{"/ws/clean": true, "/ws/dirty": true},
+		workTree: map[string]bool{"/ws/clean": true, "/ws/dirty": true, "/ws/gitless": true},
 		branch:   map[string]string{"/ws/clean": "main", "/ws/dirty": "feature"},
 		status:   map[string]string{"/ws/dirty": " M file.txt\n?? new.txt\n"},
 		ahead:    map[string][2]int{"/ws/clean": {1, 2}},
@@ -331,8 +373,110 @@ groups:
 	if err != nil {
 		t.Fatalf("Sync: %v", err)
 	}
-	if res.Results[1].SkippedReason != domain.SkipNotFastForward || res.Results[1].Error != "CONFLICT" {
-		t.Errorf("merge result = %+v", res.Results[1])
+	if res.Results[1].SkippedReason != "" || res.Results[1].Error != "CONFLICT" {
+		t.Errorf("merge failure result = %+v", res.Results[1])
+	}
+
+	base.mergeOutput = "fatal: Not possible to fast-forward, aborting.\n"
+	res, err = service.Sync(context.Background(), SyncInput{WorkspaceRoot: "/ws", ManifestPath: "/ws/workspace.yaml", Scope: "all"})
+	if err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if res.Results[1].SkippedReason != domain.SkipNotFastForward || res.Results[1].Error != "" {
+		t.Errorf("non-ff skip result = %+v", res.Results[1])
+	}
+}
+
+func TestSyncTargetsDistinguishesGitlessAbsentStatErrorAndInvokesCallback(t *testing.T) {
+	const yaml = `version: "1"
+workspace: test
+groups:
+  test:
+    repositories:
+      - name: absent
+        path: absent
+      - name: gitless
+        path: gitless
+      - name: broken
+        path: broken
+`
+	m := parseManifest(t, yaml)
+	fs := newFakeFS()
+	fs.entries["/ws/workspace.yaml"] = false
+	fs.entries["/ws/gitless"] = true
+	fs.entries["/ws/broken"] = true
+	fs.statErr["/ws/broken/.git"] = errors.New("permission denied")
+
+	var mu sync.Mutex
+	var callbacks []string
+	svc := newTestService(&fakeGit{}, fs, &fakeManifest{m: m})
+	results := svc.syncTargets(context.Background(), "/ws", m.AllRepos(), 2, func(r domain.SyncResult) {
+		mu.Lock()
+		callbacks = append(callbacks, r.Name)
+		mu.Unlock()
+	})
+	if results[0].Error != domain.NotCloned {
+		t.Errorf("absent error = %q, want %q", results[0].Error, domain.NotCloned)
+	}
+	if results[1].Error != domain.ErrGitless {
+		t.Errorf("gitless error = %q, want %q", results[1].Error, domain.ErrGitless)
+	}
+	if !strings.Contains(results[2].Error, "permission denied") {
+		t.Errorf("broken error = %q, want permission denied", results[2].Error)
+	}
+	if len(callbacks) != 3 {
+		t.Errorf("callbacks = %v, want 3 invocations", callbacks)
+	}
+}
+
+func TestRepairAtomicStagingCleansUpOnCopyOrRenameFailure(t *testing.T) {
+	const yaml = `version: "1"
+workspace: test
+groups:
+  test:
+    repositories:
+      - name: repo
+        path: repo
+`
+	m := parseManifest(t, yaml)
+	fs := newFakeFS()
+	fs.entries["/ws/workspace.yaml"] = false
+	fs.entries["/ws/repo"] = true
+	fs.entries["/tmp/orbit-repair-1/clone/.git"] = true
+	fs.tempDir = "/tmp/orbit-repair-1"
+	fs.copyErr = errors.New("disk full")
+
+	svc := newTestService(&fakeGit{}, fs, &fakeManifest{m: m})
+	res, err := svc.Repair(context.Background(), RepairInput{
+		WorkspaceRoot: "/ws",
+		ManifestPath:  "/ws/workspace.yaml",
+		Scope:         "all",
+	})
+	if err != nil {
+		t.Fatalf("Repair: %v", err)
+	}
+	if res.Results[0].Success || !strings.Contains(res.Results[0].Error, "disk full") {
+		t.Fatalf("expected copy failure, got %+v", res.Results[0])
+	}
+	if _, exists := fs.entries["/ws/repo/.git"]; exists {
+		t.Fatal("partial .git must not exist after copy failure")
+	}
+	if len(fs.removed) != 2 {
+		t.Fatalf("expected temp staging dir and temp clone dir to be removed, got %v", fs.removed)
+	}
+
+	// Subsequent repair succeeds once disk space is available.
+	fs.copyErr = nil
+	res, err = svc.Repair(context.Background(), RepairInput{
+		WorkspaceRoot: "/ws",
+		ManifestPath:  "/ws/workspace.yaml",
+		Scope:         "all",
+	})
+	if err != nil {
+		t.Fatalf("Retry Repair: %v", err)
+	}
+	if !res.Results[0].Success || res.Results[0].Skipped != "" {
+		t.Fatalf("expected retry repair to succeed, got %+v", res.Results[0])
 	}
 }
 

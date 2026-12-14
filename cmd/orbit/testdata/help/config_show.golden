@@ -9,4 +9,4 @@ Flags:
       --json            Print the result as a JSON envelope
 
 Global Flags:
-      --config string   Custom path to configuration file
+      --config string   Custom path to Orbit CLI configuration file

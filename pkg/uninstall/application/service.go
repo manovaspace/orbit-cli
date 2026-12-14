@@ -3,9 +3,12 @@ package application
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"path/filepath"
+	"strings"
 
 	"github.com/manovaspace/orbit-cli/pkg/clierr"
 	"github.com/manovaspace/orbit-cli/pkg/uninstall/domain"
@@ -53,6 +56,12 @@ type Input struct {
 	// DirtyRepos lists repositories with uncommitted changes, already
 	// formatted for display.
 	DirtyRepos []string
+	// WorkspaceRoot is the root directory containing declared workspace
+	// repositories. Used to bound --purge-workspace deletions.
+	WorkspaceRoot string
+	// WorkspaceRepos lists repository paths inside WorkspaceRoot to delete
+	// when PurgeWorkspace is true.
+	WorkspaceRepos []string
 	// Confirm asks before uninstalling. nil cancels when a prompt would be
 	// needed.
 	Confirm func(question string, defaultYes bool) bool
@@ -82,7 +91,10 @@ func (s *Service) Uninstall(ctx context.Context, in Input) (domain.Result, error
 		return result, clierr.Failed(fmt.Sprintf("cannot purge workspace: %d repositories have uncommitted changes. Commit or stash them first, or pass --force", len(in.DirtyRepos)))
 	}
 
-	if !in.Force && in.Interactive {
+	if !in.Force {
+		if !in.Interactive {
+			return result, clierr.Usage("uninstall requires --yes or --force in non-interactive mode")
+		}
 		fmt.Fprintln(s.out(), s.title("Orbit CLI Uninstaller"))
 		if in.Confirm == nil || !in.Confirm("Are you sure you want to uninstall Orbit CLI from this system?", false) {
 			fmt.Fprintln(s.out(), s.subtle("Uninstallation aborted."))
@@ -107,6 +119,15 @@ func (s *Service) Uninstall(ctx context.Context, in Input) (domain.Result, error
 		candidates = append(candidates, execPath)
 	}
 
+	var errs []error
+	recordRemoveErr := func(kind, path string, err error) {
+		if err == nil || errors.Is(err, fs.ErrNotExist) {
+			return
+		}
+		fmt.Fprintf(s.out(), "  %s  Failed to remove %s %s: %v\n", s.UI.Error, kind, path, err)
+		errs = append(errs, fmt.Errorf("remove %s %s: %w", kind, path, err))
+	}
+
 	seen := make(map[string]bool)
 	for _, path := range candidates {
 		if path == "" || seen[path] {
@@ -121,7 +142,7 @@ func (s *Service) Uninstall(ctx context.Context, in Input) (domain.Result, error
 			fmt.Fprintf(s.out(), "  %s  Removed binary: %s\n", s.UI.OK, s.subtle(path))
 			result.RemovedBinaries = append(result.RemovedBinaries, path)
 		} else {
-			fmt.Fprintf(s.out(), "  %s  Failed to remove binary %s: %v\n", s.UI.Error, path, err)
+			recordRemoveErr("binary", path, err)
 		}
 	}
 
@@ -132,9 +153,12 @@ func (s *Service) Uninstall(ctx context.Context, in Input) (domain.Result, error
 	}
 	for _, cp := range completionCandidates {
 		if _, exists, err := s.FS.Stat(cp); err == nil && exists {
-			_ = s.FS.RemoveElevated(ctx, cp)
-			fmt.Fprintf(s.out(), "  %s  Removed shell completion: %s\n", s.UI.OK, s.subtle(cp))
-			result.RemovedCompletions = append(result.RemovedCompletions, cp)
+			if err := s.FS.RemoveElevated(ctx, cp); err == nil {
+				fmt.Fprintf(s.out(), "  %s  Removed shell completion: %s\n", s.UI.OK, s.subtle(cp))
+				result.RemovedCompletions = append(result.RemovedCompletions, cp)
+			} else {
+				recordRemoveErr("shell completion", cp, err)
+			}
 		}
 	}
 
@@ -151,6 +175,8 @@ func (s *Service) Uninstall(ctx context.Context, in Input) (domain.Result, error
 			if err := s.FS.RemoveElevated(ctx, mf); err == nil {
 				fmt.Fprintf(s.out(), "  %s  Removed man page: %s\n", s.UI.OK, s.subtle(mf))
 				result.RemovedManPages = append(result.RemovedManPages, mf)
+			} else {
+				recordRemoveErr("man page", mf, err)
 			}
 		}
 	}
@@ -164,20 +190,64 @@ func (s *Service) Uninstall(ctx context.Context, in Input) (domain.Result, error
 		}
 		for _, sd := range stateDirs {
 			if _, exists, err := s.FS.Stat(sd); err == nil && exists {
-				_ = s.FS.RemoveAll(sd)
-				fmt.Fprintf(s.out(), "  %s  Purged workspace state cache: %s\n", s.UI.OK, s.subtle(sd))
-				result.PurgedState = append(result.PurgedState, sd)
+				if err := s.FS.RemoveAll(sd); err == nil {
+					fmt.Fprintf(s.out(), "  %s  Purged workspace state cache: %s\n", s.UI.OK, s.subtle(sd))
+					result.PurgedState = append(result.PurgedState, sd)
+				} else {
+					recordRemoveErr("state directory", sd, err)
+				}
+			}
+		}
+	}
+
+	// Purge declared workspace repositories if requested
+	if in.PurgeWorkspace {
+		root := filepath.Clean(in.WorkspaceRoot)
+		for _, repoPath := range in.WorkspaceRepos {
+			if repoPath == "" {
+				continue
+			}
+			cleanRepo := filepath.Clean(repoPath)
+			if in.WorkspaceRoot == "" || !isWithinRoot(root, cleanRepo) {
+				err := fmt.Errorf("refusing to purge repository %q outside workspace root %q", repoPath, in.WorkspaceRoot)
+				fmt.Fprintf(s.out(), "  %s  %v\n", s.UI.Error, err)
+				errs = append(errs, err)
+				continue
+			}
+			if _, exists, err := s.FS.Stat(cleanRepo); err == nil && exists {
+				if err := s.FS.RemoveAll(cleanRepo); err == nil {
+					fmt.Fprintf(s.out(), "  %s  Purged workspace repository: %s\n", s.UI.OK, s.subtle(cleanRepo))
+					result.PurgedWorkspace = append(result.PurgedWorkspace, cleanRepo)
+				} else {
+					recordRemoveErr("workspace repository", cleanRepo, err)
+				}
 			}
 		}
 	}
 
 	if len(result.RemovedBinaries) == 0 {
 		result.NoBinaries = true
-		fmt.Fprintln(s.out(), s.subtle("No active Orbit binaries found in standard locations."))
-	} else {
+		if len(errs) == 0 {
+			fmt.Fprintln(s.out(), s.subtle("No active Orbit binaries found in standard locations."))
+		}
+	} else if len(errs) == 0 {
 		fmt.Fprintf(s.out(), "\n  %s  %s\n\n", s.UI.OK, s.success("Orbit CLI uninstalled successfully."))
 	}
+	if len(errs) > 0 {
+		return result, clierr.Failed(fmt.Sprintf("uninstall completed with %d error(s): %v", len(errs), errors.Join(errs...)))
+	}
 	return result, nil
+}
+
+func isWithinRoot(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return false
+	}
+	return true
 }
 
 func (s *Service) out() io.Writer {

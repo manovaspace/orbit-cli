@@ -2,11 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	updaterdomain "github.com/manovaspace/orbit-cli/pkg/updater/domain"
 )
 
 func TestSelfUpdateHelp(t *testing.T) {
@@ -116,5 +120,76 @@ func TestSelfUpdateCheckUpToDate(t *testing.T) {
 	}
 	if !strings.Contains(output, "already up to date") {
 		t.Errorf("expected 'already up to date' message, got: %s", output)
+	}
+}
+
+type spySelfUpdateUpdater struct {
+	updateCalls int
+}
+
+func (s *spySelfUpdateUpdater) Check(_ context.Context, currentVersion, _, _ string) (*updaterdomain.UpdateCheckResult, error) {
+	return &updaterdomain.UpdateCheckResult{
+		CurrentVersion: currentVersion,
+		LatestVersion:  "99.0.0",
+		HasUpdate:      true,
+	}, nil
+}
+
+func (s *spySelfUpdateUpdater) CheckCached(ctx context.Context, currentVersion, _ string, _ time.Duration, apiURL, repoSlug string) (*updaterdomain.UpdateCheckResult, error) {
+	return s.Check(ctx, currentVersion, apiURL, repoSlug)
+}
+
+func (s *spySelfUpdateUpdater) SelfUpdate(context.Context, string, string) error {
+	s.updateCalls++
+	return nil
+}
+
+func TestSelfUpdateJSONDoesNotAutoApprove(t *testing.T) {
+	spy := &spySelfUpdateUpdater{}
+	orig := releaseUpdater
+	releaseUpdater = spy
+	t.Cleanup(func() { releaseUpdater = orig })
+
+	buf := new(bytes.Buffer)
+	rootCmd := newRootCmdForTest(t)
+	rootCmd.SetIn(strings.NewReader(""))
+	rootCmd.SetOut(buf)
+	rootCmd.SetErr(buf)
+	rootCmd.SetArgs([]string{"self-update", "--json"})
+
+	if err := rootCmd.Execute(); err != nil {
+		t.Fatalf("self-update --json failed: %v", err)
+	}
+	if spy.updateCalls != 0 {
+		t.Fatalf("SelfUpdate was called %d times without --yes, want 0", spy.updateCalls)
+	}
+
+	data := envelopeData(t, requireEnvelope(t, buf))
+	if data["cancelled"] != true || data["updated"] != false {
+		t.Errorf("unexpected envelope data: %+v", data)
+	}
+}
+
+func TestSelfUpdateEOFDoesNotAutoApprove(t *testing.T) {
+	spy := &spySelfUpdateUpdater{}
+	orig := releaseUpdater
+	releaseUpdater = spy
+	t.Cleanup(func() { releaseUpdater = orig })
+
+	buf := new(bytes.Buffer)
+	rootCmd := newRootCmdForTest(t)
+	rootCmd.SetIn(strings.NewReader(""))
+	rootCmd.SetOut(buf)
+	rootCmd.SetErr(buf)
+	rootCmd.SetArgs([]string{"self-update"})
+
+	if err := rootCmd.Execute(); err != nil {
+		t.Fatalf("self-update failed: %v", err)
+	}
+	if spy.updateCalls != 0 {
+		t.Fatalf("SelfUpdate was called %d times on stdin EOF, want 0", spy.updateCalls)
+	}
+	if !strings.Contains(buf.String(), "Update cancelled") {
+		t.Errorf("expected Update cancelled in output, got: %s", buf.String())
 	}
 }

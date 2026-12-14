@@ -9,4 +9,4 @@ Flags:
       --raw    Print the value as stored, without formatting; secret values are shown in plaintext
 
 Global Flags:
-      --config string   Custom path to configuration file
+      --config string   Custom path to Orbit CLI configuration file

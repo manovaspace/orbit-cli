@@ -42,7 +42,9 @@ type FS interface {
 	ReadDir(path string) ([]string, error)
 	MkdirAll(path string) error
 	TempDir(pattern string) (string, error)
+	TempDirIn(dir, pattern string) (string, error)
 	RemoveAll(path string) error
+	Rename(oldpath, newpath string) error
 	// CopyTree copies src recursively into dst, creating dst.
 	CopyTree(src, dst string) error
 }

@@ -163,6 +163,15 @@ func unwrapMappingNode(node *yaml.Node) *yaml.Node {
 	if node == nil {
 		return nil
 	}
+	if node.Kind == 0 {
+		mapNode := &yaml.Node{
+			Kind: yaml.MappingNode,
+			Tag:  "!!map",
+		}
+		node.Kind = yaml.DocumentNode
+		node.Content = []*yaml.Node{mapNode}
+		return mapNode
+	}
 	if node.Kind == yaml.DocumentNode {
 		if len(node.Content) == 0 {
 			mapNode := &yaml.Node{

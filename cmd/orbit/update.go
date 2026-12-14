@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 
 	"github.com/manovaspace/orbit-cli/pkg/clierr"
 	"github.com/manovaspace/orbit-cli/pkg/env"
@@ -79,6 +80,7 @@ func newUpdateCmd() *cobra.Command {
 			workspaceRoot := findWorkspaceRoot("")
 			manifestPath := findManifestPath(workspaceRoot, manifestFlag)
 			data := updateJSON{}
+			var failures []string
 
 			if !jsonFlag {
 				p.Title("Orbit Unified Workspace Update")
@@ -102,12 +104,12 @@ func newUpdateCmd() *cobra.Command {
 						if res.HasUpdate {
 							p.Line(render.StatusInfo, fmt.Sprintf("%s (Current: %s → Latest: %s)",
 								warningStyle.Render("A newer version of Orbit CLI is available!"),
-								codeStyle.Render(version),
-								codeStyle.Render(res.LatestVersion),
+								codeStyle.Render(formatVersion(version)),
+								codeStyle.Render(formatVersion(res.LatestVersion)),
 							))
 							p.Line(render.StatusInfo, "Run "+boldStyle.Render("orbit self-update")+" to upgrade.")
 						} else {
-							p.Line(render.StatusOK, "CLI is up to date ("+subtleStyle.Render("v"+version)+")")
+							p.Line(render.StatusOK, "CLI is up to date ("+subtleStyle.Render(formatVersion(version))+")")
 						}
 					}
 				}
@@ -151,10 +153,14 @@ func newUpdateCmd() *cobra.Command {
 					}
 				case syncErr != nil:
 					data.SyncError = syncErr.Error()
+					failures = append(failures, "sync failed: "+syncErr.Error())
 					if !jsonFlag {
 						p.Line(render.StatusFail, "Failed to parse manifest: "+syncErr.Error())
 					}
 				default:
+					if syncData.Failed > 0 {
+						failures = append(failures, fmt.Sprintf("%d repo sync(s) failed", syncData.Failed))
+					}
 					if !jsonFlag {
 						for _, sr := range syncOut.Results {
 							switch {
@@ -167,7 +173,11 @@ func newUpdateCmd() *cobra.Command {
 							}
 						}
 
-						p.Line(render.StatusOK, fmt.Sprintf("Synced %d repos: %d up to date, %d updated, %d skipped, %d failed",
+						syncStatus := render.StatusOK
+						if syncData.Failed > 0 {
+							syncStatus = render.StatusFail
+						}
+						p.Line(syncStatus, fmt.Sprintf("Synced %d repos: %d up to date, %d updated, %d skipped, %d failed",
 							len(syncOut.Targets), syncData.UpToDate, syncData.FastForwarded, syncData.Skipped, syncData.Failed))
 					}
 				}
@@ -184,6 +194,7 @@ func newUpdateCmd() *cobra.Command {
 				migResults, err := runWorkspaceMigrations(workspaceRoot)
 				if err != nil {
 					data.MigrationError = err.Error()
+					failures = append(failures, "migration failed: "+err.Error())
 					if !jsonFlag {
 						p.Line(render.StatusFail, "Migration error: "+err.Error())
 					}
@@ -192,7 +203,11 @@ func newUpdateCmd() *cobra.Command {
 						p.Line(render.StatusOK, "All migrations up to date (0 pending)")
 					}
 				} else {
+					failedMigrations := 0
 					for _, mr := range migResults {
+						if !mr.Success {
+							failedMigrations++
+						}
 						data.Migrations = append(data.Migrations, updateMigrationJSON{
 							ID:          mr.ID,
 							Description: mr.Description,
@@ -206,6 +221,9 @@ func newUpdateCmd() *cobra.Command {
 								p.Line(render.StatusFail, "Failed: "+boldStyle.Render(mr.ID)+" ("+mr.Error+")")
 							}
 						}
+					}
+					if failedMigrations > 0 {
+						failures = append(failures, fmt.Sprintf("%d migration(s) failed", failedMigrations))
 					}
 				}
 				if !jsonFlag {
@@ -223,7 +241,9 @@ func newUpdateCmd() *cobra.Command {
 					envErr := clierr.Wrap(err, clierr.Failed("schema discovery failed"))
 					data.EnvironmentError = envErr.Error()
 					if jsonFlag {
-						_ = output.Write(out, output.Failure(envErr))
+						env := output.Failure(envErr)
+						env.Data = data
+						_ = output.Write(out, env)
 					}
 					return envErr
 				}
@@ -243,6 +263,9 @@ func newUpdateCmd() *cobra.Command {
 						schema, err := env.LoadSchema(sp)
 						if err != nil {
 							envErrors++
+							if !jsonFlag {
+								p.Line(render.StatusFail, fmt.Sprintf("%s: failed to load schema: %v", boldStyle.Render(relDir), err))
+							}
 							continue
 						}
 
@@ -260,17 +283,37 @@ func newUpdateCmd() *cobra.Command {
 
 					envData.ValidSchemas = validSchemas
 					envData.ValidationErrs = envErrors
+					if envErrors > 0 {
+						failures = append(failures, fmt.Sprintf("%d environment validation error(s)", envErrors))
+					}
 					if !jsonFlag {
 						if envErrors == 0 {
 							p.Line(render.StatusOK, fmt.Sprintf("All %d environment files valid against schemas", validSchemas))
 						} else {
-							p.Line(render.StatusWarn, fmt.Sprintf("%d environment validation error(s) detected. Run 'orbit env check' for details.", envErrors))
+							p.Line(render.StatusFail, fmt.Sprintf("%d environment validation error(s) detected. Run 'orbit env check' for details.", envErrors))
 						}
 					}
 				}
 				if !jsonFlag {
 					p.Blank()
 				}
+			}
+
+			if len(failures) > 0 {
+				updateErr := clierr.Failed(strings.Join(failures, "; "))
+				if jsonFlag {
+					env := output.Failure(updateErr)
+					env.Data = data
+					if err := output.Write(out, env); err != nil {
+						return err
+					}
+					return updateErr
+				}
+				p.Line(render.StatusFail, "Workspace update completed with errors.")
+				if err := p.Err(); err != nil {
+					return err
+				}
+				return updateErr
 			}
 
 			if jsonFlag {
@@ -290,4 +333,12 @@ func newUpdateCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Print the result as a JSON envelope")
 
 	return cmd
+}
+
+func formatVersion(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" || v == "dev" {
+		return "dev"
+	}
+	return "v" + strings.TrimPrefix(v, "v")
 }

@@ -47,7 +47,7 @@ func (b *Bootstrapper) EnsureWorkspaceDirs(workspaceRoot string) error {
 	dirs := []string{"orbit", "manovaspace", "clients", "documents", "share", "temp"}
 	for _, d := range dirs {
 		target := filepath.Join(workspaceRoot, d)
-		if err := ensureSafeDirectory(target); err != nil {
+		if err := ensureSafeDirectory(workspaceRoot, target); err != nil {
 			return fmt.Errorf("failed to create workspace directory %s: %w", target, err)
 		}
 	}
@@ -82,7 +82,7 @@ func (b *Bootstrapper) InstallGitHooks(workspaceRoot string, repoPaths ...string
 		if !filepath.IsAbs(repoRoot) {
 			repoRoot = filepath.Join(absRoot, repoRoot)
 		}
-		if err := checkDirectoryParents(repoRoot); err != nil {
+		if err := checkDirectoryParents(absRoot, repoRoot); err != nil {
 			return err
 		}
 		rel, err := filepath.Rel(absRoot, repoRoot)
@@ -134,7 +134,7 @@ func (b *Bootstrapper) SetupMCPEnvironment(workspaceRoot string) error {
 	cursorDir := filepath.Join(workspaceRoot, ".cursor")
 	targetEnv := filepath.Join(cursorDir, "mcp.env")
 
-	if err := checkDirectoryParents(cursorDir); err != nil {
+	if err := checkDirectoryParents(workspaceRoot, cursorDir); err != nil {
 		return err
 	}
 	// Existing regular environments are preserved; aliases and other entries are conflicts.
@@ -166,7 +166,7 @@ func (b *Bootstrapper) SetupMCPEnvironment(workspaceRoot string) error {
 		templateData = []byte("# Cursor MCP Environment Configuration\n# Set credentials for local MCP servers\n")
 	}
 
-	if err := ensureSafeDirectory(cursorDir); err != nil {
+	if err := ensureSafeDirectory(workspaceRoot, cursorDir); err != nil {
 		return fmt.Errorf("failed to create .cursor directory: %w", err)
 	}
 
@@ -198,11 +198,11 @@ func (b *Bootstrapper) SymlinkCursorRules(workspaceRoot string) error {
 
 	cursorDir := filepath.Join(workspaceRoot, ".cursor")
 	for _, directory := range []string{cursorDir, filepath.Join(cursorDir, "rules"), filepath.Join(cursorDir, "skills")} {
-		if err := checkDirectoryParents(directory); err != nil {
+		if err := checkDirectoryParents(workspaceRoot, directory); err != nil {
 			return err
 		}
 	}
-	if err := ensureSafeDirectory(cursorDir); err != nil {
+	if err := ensureSafeDirectory(workspaceRoot, cursorDir); err != nil {
 		return fmt.Errorf("failed to create .cursor directory: %w", err)
 	}
 
@@ -210,7 +210,7 @@ func (b *Bootstrapper) SymlinkCursorRules(workspaceRoot string) error {
 	handbookRules := filepath.Join(handbookCursor, "rules")
 	if rfi, err := os.Stat(handbookRules); err == nil && rfi.IsDir() {
 		targetRulesDir := filepath.Join(cursorDir, "rules")
-		if err := ensureSafeDirectory(targetRulesDir); err != nil {
+		if err := ensureSafeDirectory(workspaceRoot, targetRulesDir); err != nil {
 			return fmt.Errorf("failed to create .cursor/rules directory: %w", err)
 		}
 
@@ -222,7 +222,7 @@ func (b *Bootstrapper) SymlinkCursorRules(workspaceRoot string) error {
 		for _, entry := range entries {
 			src := filepath.Join(handbookRules, entry.Name())
 			dest := filepath.Join(targetRulesDir, entry.Name())
-			if err := createSymlink(src, dest); err != nil {
+			if err := createSymlink(workspaceRoot, src, dest); err != nil {
 				return err
 			}
 		}
@@ -232,7 +232,7 @@ func (b *Bootstrapper) SymlinkCursorRules(workspaceRoot string) error {
 	handbookSkills := filepath.Join(handbookCursor, "skills")
 	if sfi, err := os.Stat(handbookSkills); err == nil && sfi.IsDir() {
 		targetSkillsDir := filepath.Join(cursorDir, "skills")
-		if err := ensureSafeDirectory(targetSkillsDir); err != nil {
+		if err := ensureSafeDirectory(workspaceRoot, targetSkillsDir); err != nil {
 			return fmt.Errorf("failed to create .cursor/skills directory: %w", err)
 		}
 
@@ -244,7 +244,7 @@ func (b *Bootstrapper) SymlinkCursorRules(workspaceRoot string) error {
 		for _, entry := range entries {
 			src := filepath.Join(handbookSkills, entry.Name())
 			dest := filepath.Join(targetSkillsDir, entry.Name())
-			if err := createSymlink(src, dest); err != nil {
+			if err := createSymlink(workspaceRoot, src, dest); err != nil {
 				return err
 			}
 		}
@@ -275,7 +275,7 @@ func (b *Bootstrapper) SymlinkCursorRules(workspaceRoot string) error {
 
 	for _, link := range links {
 		if _, err := os.Stat(link.src); err == nil {
-			if err := createSymlink(link.src, link.dest); err != nil {
+			if err := createSymlink(workspaceRoot, link.src, link.dest); err != nil {
 				return err
 			}
 		}
@@ -285,9 +285,9 @@ func (b *Bootstrapper) SymlinkCursorRules(workspaceRoot string) error {
 }
 
 // createSymlink refuses replacement conflicts and preserves existing originals.
-func createSymlink(src, dest string) error {
+func createSymlink(workspaceRoot, src, dest string) error {
 	destDir := filepath.Dir(dest)
-	if err := ensureSafeDirectory(destDir); err != nil {
+	if err := ensureSafeDirectory(workspaceRoot, destDir); err != nil {
 		return fmt.Errorf("create directory %s: %w", destDir, err)
 	}
 	if target, err := os.Readlink(dest); err == nil && target == src {
@@ -304,32 +304,79 @@ func createSymlink(src, dest string) error {
 	return nil
 }
 
-// checkDirectoryParents rejects aliases before bootstrap writes. Missing
-// descendants are allowed, but every existing directory up to the filesystem
-// root must be real.
-func checkDirectoryParents(directory string) error {
-	absolute, err := filepath.Abs(directory)
+// checkDirectoryParents rejects aliases inside workspaceRoot before bootstrap
+// writes. Missing descendants are allowed, and OS-level ancestor symlinks above
+// workspaceRoot (such as /var -> /private/var on macOS) are permitted as long
+// as every existing segment inside workspaceRoot is real and resolves within
+// workspaceRoot.
+func checkDirectoryParents(workspaceRoot, directory string) error {
+	absRoot, err := filepath.Abs(workspaceRoot)
 	if err != nil {
 		return err
 	}
-	for path := absolute; ; path = filepath.Dir(path) {
+	absDir, err := filepath.Abs(directory)
+	if err != nil {
+		return err
+	}
+	if !isWithin(absRoot, absDir) {
+		return fmt.Errorf("refusing destination %s outside workspace %s", absDir, absRoot)
+	}
+	if rootInfo, err := os.Stat(absRoot); err == nil {
+		if !rootInfo.IsDir() {
+			return fmt.Errorf("refusing aliased or non-directory destination %s", absRoot)
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+
+	var deepestExisting string
+	for path := absDir; ; path = filepath.Dir(path) {
 		info, err := os.Lstat(path)
 		if err == nil {
+			if deepestExisting == "" {
+				deepestExisting = path
+			}
+			if path == absRoot {
+				break
+			}
 			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 				return fmt.Errorf("refusing aliased or non-directory destination %s", path)
 			}
 		} else if !os.IsNotExist(err) {
 			return err
 		}
-		if filepath.Dir(path) == path {
+		if path == absRoot || filepath.Dir(path) == path {
 			break
+		}
+	}
+
+	if deepestExisting != "" {
+		resolvedRoot, err := filepath.EvalSymlinks(absRoot)
+		if err == nil {
+			resolvedTarget, err := filepath.EvalSymlinks(deepestExisting)
+			if err != nil {
+				return err
+			}
+			if !isWithin(resolvedRoot, resolvedTarget) {
+				return fmt.Errorf("refusing aliased or non-directory destination %s", deepestExisting)
+			}
+		} else if !os.IsNotExist(err) {
+			return err
 		}
 	}
 	return nil
 }
 
-func ensureSafeDirectory(directory string) error {
-	if err := checkDirectoryParents(directory); err != nil {
+func isWithin(base, target string) bool {
+	rel, err := filepath.Rel(base, target)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func ensureSafeDirectory(workspaceRoot, directory string) error {
+	if err := checkDirectoryParents(workspaceRoot, directory); err != nil {
 		return err
 	}
 	return os.MkdirAll(directory, 0o755)

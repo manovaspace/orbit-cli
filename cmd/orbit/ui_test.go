@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"os/user"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -191,5 +193,32 @@ func mustWriteFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatalf("WriteFile(%q): %v", path, err)
+	}
+}
+
+func TestPromptConfirmFailsClosedOnEOF(t *testing.T) {
+	cases := []struct {
+		name       string
+		input      string
+		defaultVal bool
+		want       bool
+	}{
+		{name: "eof_default_true", input: "", defaultVal: true, want: false},
+		{name: "eof_default_false", input: "", defaultVal: false, want: false},
+		{name: "newline_default_true", input: "\n", defaultVal: true, want: true},
+		{name: "newline_default_false", input: "\n", defaultVal: false, want: false},
+		{name: "yes_newline", input: "y\n", defaultVal: false, want: true},
+		{name: "no_newline", input: "n\n", defaultVal: true, want: false},
+		{name: "yes_without_newline", input: "y", defaultVal: false, want: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			got := promptConfirm(strings.NewReader(tc.input), &out, "Proceed?", tc.defaultVal)
+			if got != tc.want {
+				t.Errorf("promptConfirm(%q, default=%v) = %v, want %v", tc.input, tc.defaultVal, got, tc.want)
+			}
+		})
 	}
 }

@@ -84,7 +84,7 @@ func TestSymlinkPreservesConflictingOriginals(t *testing.T) {
 			if err := os.WriteFile(original, []byte("preserve"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if err := createSymlink(src, dest); err == nil {
+			if err := createSymlink(root, src, dest); err == nil {
 				t.Error("conflict accepted")
 			}
 			data, err := os.ReadFile(original)
@@ -184,7 +184,7 @@ func TestWorkspaceInstallRejectsParentAliases(t *testing.T) {
 				install = func() error { return b.SymlinkCursorRules(root) }
 			case "link":
 				install = func() error {
-					return createSymlink(filepath.Join(root, "source"), filepath.Join(alias, "nested", "link"))
+					return createSymlink(root, filepath.Join(root, "source"), filepath.Join(alias, "nested", "link"))
 				}
 			case "workspace-dir":
 				alias = filepath.Join(root, "orbit")
@@ -390,5 +390,43 @@ func TestSetupWorkspace(t *testing.T) {
 	}
 	if _, err := os.Readlink(filepath.Join(root, ".cursor", "rules", "sample.mdc")); err != nil {
 		t.Errorf("expected rule symlink: %v", err)
+	}
+}
+
+func TestSetupMCPEnvironmentAllowsSymlinkedAncestor(t *testing.T) {
+	base := t.TempDir()
+	realParent := filepath.Join(base, "private", "var")
+	if err := os.MkdirAll(realParent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	symlinkParent := filepath.Join(base, "var")
+	if err := os.Symlink(realParent, symlinkParent); err != nil {
+		t.Fatal(err)
+	}
+
+	workspaceRoot := filepath.Join(symlinkParent, "ws")
+	if err := os.MkdirAll(workspaceRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	b := New(runner.Exec{})
+	if err := b.EnsureWorkspaceDirs(workspaceRoot); err != nil {
+		t.Fatalf("EnsureWorkspaceDirs under symlinked ancestor: %v", err)
+	}
+	if err := b.SetupMCPEnvironment(workspaceRoot); err != nil {
+		t.Fatalf("SetupMCPEnvironment under symlinked ancestor: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(workspaceRoot, ".cursor", "mcp.env")); err != nil {
+		t.Fatalf("expected .cursor/mcp.env: %v", err)
+	}
+
+	// Symlink inside workspaceRoot must still be rejected.
+	outside := t.TempDir()
+	escaped := filepath.Join(workspaceRoot, ".cursor", "rules")
+	if err := os.Symlink(outside, escaped); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureSafeDirectory(workspaceRoot, escaped); err == nil {
+		t.Fatal("expected symlink inside workspaceRoot to be rejected")
 	}
 }

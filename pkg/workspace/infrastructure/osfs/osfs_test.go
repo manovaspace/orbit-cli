@@ -52,3 +52,43 @@ func TestCopyTreePreservesFilesAndSymlinks(t *testing.T) {
 		t.Fatalf("symlink = %q, err = %v", target, err)
 	}
 }
+
+func TestCopyTreeHandlesReadOnlySubdirsAndAtomicRename(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src")
+	roDir := filepath.Join(src, "objects", "pack")
+	if err := os.MkdirAll(roDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(roDir, "pack.idx"), []byte("idx"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(roDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(roDir, 0o755) })
+
+	fs := New()
+	tmpDst, err := fs.TempDirIn(dir, ".git.orbit-repair-*")
+	if err != nil {
+		t.Fatalf("TempDirIn: %v", err)
+	}
+	if err := fs.CopyTree(src, tmpDst); err != nil {
+		t.Fatalf("CopyTree read-only dir: %v", err)
+	}
+	dst := filepath.Join(dir, ".git")
+	if err := fs.Rename(tmpDst, dst); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+
+	copiedRO := filepath.Join(dst, "objects", "pack")
+	t.Cleanup(func() { _ = os.Chmod(copiedRO, 0o755) })
+	info, err := os.Stat(copiedRO)
+	if err != nil || info.Mode().Perm() != 0o555 {
+		t.Fatalf("copied dir mode = %v, err = %v", info.Mode().Perm(), err)
+	}
+	data, err := os.ReadFile(filepath.Join(copiedRO, "pack.idx"))
+	if err != nil || string(data) != "idx" {
+		t.Fatalf("pack.idx = %q, err = %v", data, err)
+	}
+}

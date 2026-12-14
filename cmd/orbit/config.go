@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/manovaspace/orbit-cli/pkg/clierr"
 	"github.com/manovaspace/orbit-cli/pkg/config/application"
 	"github.com/manovaspace/orbit-cli/pkg/config/domain"
 	"github.com/manovaspace/orbit-cli/pkg/config/infrastructure/osfile"
@@ -67,8 +68,6 @@ func newConfigCmd() *cobra.Command {
 Supports hierarchical resolution with environment variables and command-line flags.`,
 	}
 
-	cmd.PersistentFlags().StringVar(&configFlag, "config", "", "Custom path to configuration file")
-
 	cmd.AddCommand(newConfigShowCmd())
 	cmd.AddCommand(newConfigGetCmd())
 	cmd.AddCommand(newConfigSetCmd())
@@ -92,6 +91,12 @@ func newConfigShowCmd() *cobra.Command {
 		Long:  "Displays configuration values loaded from ~/.config/orbit/config.yaml, with sensitive credentials masked.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()
+			format := strings.ToLower(strings.TrimSpace(formatFlag))
+			if format != "yaml" && format != "json" {
+				err := clierr.Usage(fmt.Sprintf("invalid --format %q: must be 'yaml' or 'json'", formatFlag))
+				writeConfigFailure(out, jsonFlag, err)
+				return err
+			}
 			cfgPath := getConfigPath(cmd)
 
 			masked, err := newConfigService(io.Discard).Show(cfgPath)
@@ -105,7 +110,7 @@ func newConfigShowCmd() *cobra.Command {
 			}
 
 			p := render.NewPrinter(out)
-			if strings.ToLower(formatFlag) == "json" {
+			if format == "json" {
 				data, err := json.MarshalIndent(masked, "", "  ")
 				if err != nil {
 					encErr := fmt.Errorf("failed to encode configuration JSON: %w", err)
@@ -322,6 +327,12 @@ func newConfigListCmd() *cobra.Command {
 		Long:  "Displays all active configuration parameters across defaults, configuration file, environment variables, and flags.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()
+			format := strings.ToLower(strings.TrimSpace(formatFlag))
+			if format != "table" && format != "json" && format != "yaml" {
+				err := clierr.Usage(fmt.Sprintf("invalid --format %q: must be 'table', 'json', or 'yaml'", formatFlag))
+				writeConfigFailure(out, jsonFlag, err)
+				return err
+			}
 			cfgPath := getConfigPath(cmd)
 
 			entries, err := newConfigService(io.Discard).List(cfgPath)
@@ -335,7 +346,7 @@ func newConfigListCmd() *cobra.Command {
 			}
 
 			p := render.NewPrinter(out)
-			if strings.ToLower(formatFlag) == "json" {
+			if format == "json" {
 				data, err := json.MarshalIndent(entries, "", "  ")
 				if err != nil {
 					encErr := fmt.Errorf("failed to encode entries JSON: %w", err)
@@ -346,7 +357,7 @@ func newConfigListCmd() *cobra.Command {
 				return p.Err()
 			}
 
-			if strings.ToLower(formatFlag) == "yaml" {
+			if format == "yaml" {
 				data, err := yaml.Marshal(entries)
 				if err != nil {
 					encErr := fmt.Errorf("failed to encode entries YAML: %w", err)

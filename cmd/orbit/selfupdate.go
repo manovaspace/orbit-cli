@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 
+	"github.com/manovaspace/orbit-cli/pkg/istty"
 	"github.com/manovaspace/orbit-cli/pkg/output"
 	updaterapp "github.com/manovaspace/orbit-cli/pkg/updater/application"
 	"github.com/spf13/cobra"
@@ -52,6 +53,13 @@ func newSelfUpdateCmd() *cobra.Command {
 				execPath = "/usr/local/bin/orbit"
 			}
 
+			var confirm func(string, bool) bool
+			if !jsonFlag && (in != os.Stdin || istty.IsInteractiveSession()) {
+				confirm = func(question string, defaultYes bool) bool {
+					return promptConfirm(in, uiOut, question, defaultYes)
+				}
+			}
+
 			svc := &updaterapp.Service{Updater: releaseUpdater, Out: uiOut, UI: updaterUI()}
 			res, err := svc.SelfUpdate(cmd.Context(), updaterapp.SelfUpdateInput{
 				CurrentVersion: version,
@@ -59,9 +67,7 @@ func newSelfUpdateCmd() *cobra.Command {
 				CheckOnly:      checkOnly,
 				Yes:            yesFlag,
 				ExecutablePath: execPath,
-				Confirm: func(question string, defaultYes bool) bool {
-					return promptConfirm(in, uiOut, question, defaultYes)
-				},
+				Confirm:        confirm,
 			})
 			if err != nil {
 				if jsonFlag {

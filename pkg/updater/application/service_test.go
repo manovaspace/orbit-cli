@@ -127,3 +127,56 @@ func TestSelfUpdatePermissionError(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 }
+
+type fakeAPIURLUpdater struct {
+	fakeUpdater
+	gotAPIURL string
+}
+
+func (f *fakeAPIURLUpdater) SelfUpdateWithAPIURL(_ context.Context, targetVersion, apiURL, _ string) error {
+	f.updateCall++
+	f.updateTarget = targetVersion
+	f.gotAPIURL = apiURL
+	return f.updateErr
+}
+
+func TestSelfUpdateWiresAPIURL(t *testing.T) {
+	buf := &bytes.Buffer{}
+	fake := &fakeAPIURLUpdater{
+		fakeUpdater: fakeUpdater{
+			check: &domain.UpdateCheckResult{LatestVersion: "1.2.0", HasUpdate: true},
+		},
+	}
+	svc := &Service{Updater: fake, Out: buf}
+	res, err := svc.SelfUpdate(context.Background(), SelfUpdateInput{
+		CurrentVersion: "v1.0.0",
+		APIURL:         "https://releases.example.test",
+		Yes:            true,
+	})
+	if err != nil {
+		t.Fatalf("SelfUpdate: %v", err)
+	}
+	if !res.Updated || fake.updateCall != 1 {
+		t.Fatalf("result = %+v, updateCall = %d", res, fake.updateCall)
+	}
+	if fake.gotAPIURL != "https://releases.example.test" {
+		t.Errorf("gotAPIURL = %q, want https://releases.example.test", fake.gotAPIURL)
+	}
+}
+
+func TestFormatVersion(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{in: "dev", want: "dev"},
+		{in: "", want: "dev"},
+		{in: "0.24.2", want: "v0.24.2"},
+		{in: "v0.24.2", want: "v0.24.2"},
+	}
+	for _, tc := range cases {
+		if got := formatVersion(tc.in); got != tc.want {
+			t.Errorf("formatVersion(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

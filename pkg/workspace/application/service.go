@@ -338,6 +338,15 @@ func (s *Service) inspect(ctx context.Context, repoPath string, target manifest.
 		return replaceTarget(status, target)
 	}
 
+	gitPath := filepath.Join(repoPath, ".git")
+	if _, gitExists, gitStatErr := s.FS.Stat(gitPath); gitStatErr != nil {
+		status.Error = fmt.Sprintf("repository path not accessible: %v", gitStatErr)
+		return replaceTarget(status, target)
+	} else if !gitExists {
+		status.Error = domain.ErrGitless
+		return replaceTarget(status, target)
+	}
+
 	if inside, gitErr := s.Git.IsWorkTree(ctx, repoPath); gitErr != nil || !inside {
 		status.Error = domain.ErrGitless
 		return replaceTarget(status, target)
@@ -392,23 +401,37 @@ func (s *Service) syncTargets(ctx context.Context, workspaceRoot string, targets
 			defer wg.Done()
 			for j := range jobs {
 				fullPath := filepath.Join(workspaceRoot, j.target.Path)
+				var res domain.SyncResult
 				gitPath := filepath.Join(fullPath, ".git")
-				if _, exists, err := s.FS.Stat(gitPath); err != nil || !exists {
-					results[j.index] = domain.SyncResult{
+				if _, exists, err := s.FS.Stat(gitPath); err != nil {
+					res = domain.SyncResult{
 						Name:    j.target.Name,
 						Path:    j.target.Path,
 						Success: false,
-						Error:   domain.NotCloned,
+						Error:   fmt.Sprintf("repository path not accessible: %v", err),
 					}
-					continue
+				} else if !exists {
+					errMsg := domain.NotCloned
+					if _, dirExists, dirErr := s.FS.Stat(fullPath); dirErr != nil {
+						errMsg = fmt.Sprintf("repository path not accessible: %v", dirErr)
+					} else if dirExists {
+						errMsg = domain.ErrGitless
+					}
+					res = domain.SyncResult{
+						Name:    j.target.Name,
+						Path:    j.target.Path,
+						Success: false,
+						Error:   errMsg,
+					}
+				} else {
+					branch := j.target.DefaultBranch
+					if branch == "" {
+						branch = "main"
+					}
+					res = s.syncRepo(ctx, fullPath, branch)
+					res.Name = j.target.Name
+					res.Path = j.target.Path
 				}
-				branch := j.target.DefaultBranch
-				if branch == "" {
-					branch = "main"
-				}
-				res := s.syncRepo(ctx, fullPath, branch)
-				res.Name = j.target.Name
-				res.Path = j.target.Path
 				results[j.index] = res
 				if callback != nil {
 					cbMutex.Lock()
@@ -438,6 +461,12 @@ func (s *Service) syncRepo(ctx context.Context, repoPath, defaultBranch string) 
 	}
 	if !info.IsDir {
 		return domain.SyncResult{Name: name, Path: repoPath, Error: "path is not a directory"}
+	}
+
+	if _, gitExists, gitStatErr := s.FS.Stat(filepath.Join(repoPath, ".git")); gitStatErr != nil {
+		return domain.SyncResult{Name: name, Path: repoPath, Error: fmt.Sprintf("repository path not accessible: %v", gitStatErr)}
+	} else if !gitExists {
+		return domain.SyncResult{Name: name, Path: repoPath, Error: domain.ErrGitless}
 	}
 
 	if inside, gitErr := s.Git.IsWorkTree(ctx, repoPath); gitErr != nil || !inside {
@@ -474,11 +503,21 @@ func (s *Service) syncRepo(ctx context.Context, repoPath, defaultBranch string) 
 
 	output, mergeErr := s.Git.MergeFFOnly(ctx, repoPath, "origin/"+defaultBranch)
 	if mergeErr != nil {
+		msg := strings.TrimSpace(output)
+		if strings.Contains(strings.ToLower(msg), "not possible to fast-forward") {
+			return domain.SyncResult{
+				Name:          name,
+				Path:          repoPath,
+				SkippedReason: domain.SkipNotFastForward,
+			}
+		}
+		if msg == "" {
+			msg = mergeErr.Error()
+		}
 		return domain.SyncResult{
-			Name:          name,
-			Path:          repoPath,
-			SkippedReason: domain.SkipNotFastForward,
-			Error:         strings.TrimSpace(output),
+			Name:  name,
+			Path:  repoPath,
+			Error: msg,
 		}
 	}
 	return domain.SyncResult{
@@ -637,7 +676,9 @@ func (s *Service) repairTarget(ctx context.Context, workspaceRoot string, target
 	destPath := filepath.Join(workspaceRoot, target.Path)
 	gitPath := filepath.Join(destPath, ".git")
 
-	if _, exists, err := s.FS.Stat(gitPath); err == nil && exists {
+	if _, exists, err := s.FS.Stat(gitPath); err != nil {
+		return domain.RepairResult{Name: target.Name, Path: target.Path, Success: false, Error: err.Error()}
+	} else if exists {
 		return domain.RepairResult{Name: target.Name, Path: target.Path, Success: true, Skipped: "already a git repository"}
 	}
 
@@ -673,9 +714,23 @@ func (s *Service) repairTarget(ctx context.Context, workspaceRoot string, target
 	if _, exists, statErr := s.FS.Stat(srcGit); statErr != nil || !exists {
 		return domain.RepairResult{Name: target.Name, Path: target.Path, Success: false, Error: "clone produced no .git directory"}
 	}
-	if copyErr := s.FS.CopyTree(srcGit, gitPath); copyErr != nil {
+	tmpGit, err := s.FS.TempDirIn(filepath.Dir(gitPath), ".git.orbit-repair-*")
+	if err != nil {
+		return domain.RepairResult{Name: target.Name, Path: target.Path, Success: false, Error: fmt.Sprintf("stage .git failed: %s", err.Error())}
+	}
+	cleanTmpGit := true
+	defer func() {
+		if cleanTmpGit {
+			_ = s.FS.RemoveAll(tmpGit)
+		}
+	}()
+	if copyErr := s.FS.CopyTree(srcGit, tmpGit); copyErr != nil {
 		return domain.RepairResult{Name: target.Name, Path: target.Path, Success: false, Error: fmt.Sprintf("copy .git failed: %s", copyErr.Error())}
 	}
+	if renameErr := s.FS.Rename(tmpGit, gitPath); renameErr != nil {
+		return domain.RepairResult{Name: target.Name, Path: target.Path, Success: false, Error: fmt.Sprintf("install .git failed: %s", renameErr.Error())}
+	}
+	cleanTmpGit = false
 	return domain.RepairResult{Name: target.Name, Path: target.Path, Success: true}
 }
 

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/manovaspace/orbit-cli/pkg/clierr"
 	configdomain "github.com/manovaspace/orbit-cli/pkg/config/domain"
 	"gopkg.in/yaml.v3"
 )
@@ -480,4 +481,40 @@ func TestConfigJSONEnvelopes(t *testing.T) {
 			t.Errorf("path = %v, want %s", data["path"], cfgPath)
 		}
 	})
+}
+
+func TestConfigShowAndListRejectInvalidFormat(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	if _, err := execConfig(t, "init", "--config", cfgPath); err != nil {
+		t.Fatalf("config init: %v", err)
+	}
+
+	for _, args := range [][]string{
+		{"show", "--config", cfgPath, "--format", "bogus"},
+		{"list", "--config", cfgPath, "--format", "bogus"},
+	} {
+		_, err := execConfig(t, args...)
+		if err == nil {
+			t.Errorf("expected error for %v, got nil", args)
+			continue
+		}
+		if clierr.Code(err) != clierr.CodeUsage {
+			t.Errorf("%v: expected CodeUsage, got %s (%v)", args, clierr.Code(err), err)
+		}
+	}
+}
+
+func TestConfigSubcommandsInheritRootConfigFlag(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	if _, err := execConfig(t, "init", "--config", cfgPath); err != nil {
+		t.Fatalf("config init: %v", err)
+	}
+
+	buf, err := execConfig(t, "--config", cfgPath, "path")
+	if err != nil {
+		t.Fatalf("config --config <path> path failed: %v", err)
+	}
+	if strings.TrimSpace(buf.String()) != cfgPath {
+		t.Errorf("got %q, want %q", strings.TrimSpace(buf.String()), cfgPath)
+	}
 }
