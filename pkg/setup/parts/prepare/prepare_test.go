@@ -335,6 +335,30 @@ func TestExternalModeSkipsMigrations(t *testing.T) {
 	}
 }
 
+const orbitExternalOptIn = orbitFull + "external_migrate: true\n"
+
+func TestExternalModeOptInRunsMigrations(t *testing.T) {
+	f := newFixture(t, "external", orbitExternalOptIn)
+	f.head("head1")
+	f.ok("bun install")
+	f.ok("bun run db:migrate")
+	f.ok("bun run db:seed")
+	f.s.NewDatabases = map[string]bool{"app_api": true}
+
+	got := f.plan(t)
+	if !contains(summaries(got), "clients/alpha: bun run db:migrate") {
+		t.Fatalf("summaries = %v, want migrate under the external_migrate opt-in", summaries(got))
+	}
+	if !contains(summaries(got), "clients/alpha: bun run db:seed") {
+		t.Fatalf("summaries = %v, want seed under the external_migrate opt-in", summaries(got))
+	}
+	for _, fd := range got.Findings {
+		if strings.Contains(fd.Message, "migrations not run against shared databases") {
+			t.Fatalf("findings = %+v, want no shared-database skip under the opt-in", got.Findings)
+		}
+	}
+}
+
 func TestCorruptStateWarnsAndReruns(t *testing.T) {
 	f := newFixture(t, "native", orbitFull)
 	f.head("head1")

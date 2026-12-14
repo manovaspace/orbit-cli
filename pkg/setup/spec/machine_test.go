@@ -34,7 +34,7 @@ func TestLoadMachineDefaults(t *testing.T) {
 	}
 
 	path := filepath.Join(t.TempDir(), "machine.yaml")
-	body := "workspace: ~/work/manova\nservices: container\ngit_protocol: ssh\ndevice: laptop\nprojects: [falak]\n"
+	body := "workspace: ~/work/manova\nservices: external\ngit_protocol: ssh\ndevice: laptop\nprojects: [falak]\n"
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestLoadMachineDefaults(t *testing.T) {
 	if want := filepath.Join(home, "work", "manova"); m.Workspace != want {
 		t.Fatalf("expanded workspace: got %q want %q", m.Workspace, want)
 	}
-	if m.Services != "container" || m.GitProtocol != "ssh" || m.Device != "laptop" || len(m.Projects) != 1 || m.Projects[0] != "falak" {
+	if m.Services != "external" || m.GitProtocol != "ssh" || m.Device != "laptop" || len(m.Projects) != 1 || m.Projects[0] != "falak" {
 		t.Fatalf("file values not kept: %+v", m)
 	}
 

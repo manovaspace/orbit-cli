@@ -197,12 +197,12 @@ func TestExternalModeCreatesNothing(t *testing.T) {
 	}
 }
 
-func TestContainerModeNotYet(t *testing.T) {
+func TestUnsupportedServicesMode(t *testing.T) {
 	r := newRig(t)
 	st := r.state("linux", "container", &runnertest.Fake{})
 	pr := (&engine.Engine{Parts: []engine.Part{r.part()}}).Check(context.Background(), st).Parts[0]
-	if pr.Status != engine.StatusFailed || !findingContains(pr.Findings, "container mode arrives in phase 2") {
-		t.Fatalf("container mode: status %q findings %+v", pr.Status, pr.Findings)
+	if pr.Status != engine.StatusFailed || !findingContains(pr.Findings, `services mode "container" is not supported`) {
+		t.Fatalf("unsupported mode: status %q findings %+v", pr.Status, pr.Findings)
 	}
 }
 

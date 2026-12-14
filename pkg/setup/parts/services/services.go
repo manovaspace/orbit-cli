@@ -194,11 +194,11 @@ func collectNeeds(root string, selected []manifest.RepoTarget) (needs, error) {
 
 // Plan returns the actions for the declared services in the machine's mode.
 func (p part) Plan(ctx context.Context, s *engine.State) (engine.Plan, error) {
-	if s.Machine.Services == "container" {
+	if s.Machine.Services != "native" && s.Machine.Services != "external" {
 		return engine.Plan{Findings: []engine.Finding{{
 			Part:     partName,
 			Subject:  "services",
-			Message:  "container mode arrives in phase 2",
+			Message:  fmt.Sprintf("services mode %q is not supported", s.Machine.Services),
 			Fix:      "set services: native or external in machine.yaml",
 			Severity: engine.SeverityError,
 		}}}, nil
@@ -386,7 +386,7 @@ func (p part) planMailpit(ctx context.Context, s *engine.State, plan *engine.Pla
 		plan.Findings = append(plan.Findings, engine.Finding{
 			Part:     partName,
 			Subject:  "mailpit",
-			Message:  "mailpit is not packaged for Linux; install it from https://mailpit.axllent.org or set services: external",
+			Message:  "mailpit is not packaged for Linux; run the container stack with o dev up, install it from https://mailpit.axllent.org, or set services: external",
 			Severity: engine.SeverityWarn,
 		})
 		return nil
@@ -456,7 +456,7 @@ func servicesWith(ctx context.Context, s *engine.State, d deps) ([]Row, error) {
 	return rows, nil
 }
 
-// Down stops the services this orbit owns: Mailpit, then Postgres. External and container
+// Down stops the services this orbit owns: Mailpit, then Postgres. External
 // machines have nothing to stop. It returns the names it stopped.
 func Down(ctx context.Context, s *engine.State) ([]string, error) {
 	return downWith(ctx, s, production())

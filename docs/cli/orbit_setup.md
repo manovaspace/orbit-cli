@@ -22,7 +22,7 @@ orbit setup [flags]
       --json                  Print the result as a JSON envelope
       --plan                  Show what would change; change nothing and save nothing
       --projects strings      Projects to set up, comma-separated; replaces the saved list
-      --services string       Local services: native, container or external (saved)
+      --services string       Local services: native or external (saved)
       --workspace string      Workspace directory, absolute or ~/ (saved)
       --yes                   Apply without asking to confirm
 ```
