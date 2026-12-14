@@ -30,6 +30,7 @@
 ### Code Refactoring
 
 * **cli:** remove dead healer/NATS/RepoSpec, add up/down --json, implement envfiles secrets, and harden gitcli ([#185](https://github.com/manovaspace/orbit-cli/issues/185)) ([d3ea43b](https://github.com/manovaspace/orbit-cli/commit/d3ea43b570fe973b729e89529fff633099425845))
+* **runner:** unify stdin and streaming over RunWithIO ([#199](https://github.com/manovaspace/orbit-cli/issues/199)) ([633ec3c](https://github.com/manovaspace/orbit-cli/commit/633ec3ccb52a94317d9c4e31018846fbe4b5eebe))
 * **server,client,owner:** retire /claim and provisioners, wire proxy/host hardening, and fail closed on Grant/TOTP ([#188](https://github.com/manovaspace/orbit-cli/issues/188)) ([5f16f26](https://github.com/manovaspace/orbit-cli/commit/5f16f268942ccd3dd1500df8507493099efdf95d))
 
 ## [0.24.2](https://github.com/manovaspace/orbit-cli/compare/v0.24.1...v0.24.2) (2026-12-07)
