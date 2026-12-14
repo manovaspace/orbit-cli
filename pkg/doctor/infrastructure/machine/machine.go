@@ -2,9 +2,11 @@
 package machine
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -24,29 +26,54 @@ func New() *Host { return &Host{} }
 func (h *Host) Report() host.Report { return host.Live() }
 
 // Resources reads free space on "/" and on the volume holding the workspace,
-// plus MemAvailable. Unreadable values stay zero so nothing is claimed.
+// plus MemAvailable on Linux. Unreadable or unsupported values stay zero so
+// nothing is claimed.
 func (h *Host) Resources() domain.Resources {
 	var resources domain.Resources
 	paths := []string{"/"}
 	if cwd, err := os.Getwd(); err == nil && cwd != "/" {
 		paths = append(paths, cwd)
 	}
-	seen := map[uint64]bool{}
-	for _, path := range paths {
-		var stat syscall.Statfs_t
-		if err := syscall.Statfs(path, &stat); err != nil {
-			continue
-		}
-		free := uint64(stat.Bavail) * uint64(stat.Bsize)
-		// The two paths may share one filesystem; report it once.
-		if free == 0 || seen[free] {
-			continue
-		}
-		seen[free] = true
-		resources.Disks = append(resources.Disks, domain.Volume{Path: path, FreeBytes: free})
+	resources.Disks = collectDisks(paths, statVolume)
+	if runtime.GOOS == "linux" {
+		resources.MemAvailableBytes = memAvailable("/proc/meminfo")
 	}
-	resources.MemAvailableBytes = memAvailable("/proc/meminfo")
 	return resources
+}
+
+func collectDisks(paths []string, probe func(string) (free uint64, devID string, ok bool)) []domain.Volume {
+	var disks []domain.Volume
+	seen := map[string]bool{}
+	for _, path := range paths {
+		free, devID, ok := probe(path)
+		if !ok {
+			continue
+		}
+		// Deduplicate by filesystem/device ID so distinct disks with identical
+		// free space are both reported while shared filesystems appear once.
+		if devID != "" {
+			if seen[devID] {
+				continue
+			}
+			seen[devID] = true
+		}
+		disks = append(disks, domain.Volume{Path: path, FreeBytes: free})
+	}
+	return disks
+}
+
+func statVolume(path string) (uint64, string, bool) {
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(path, &stat); err != nil {
+		return 0, "", false
+	}
+	free := uint64(stat.Bavail) * uint64(stat.Bsize)
+	if info, err := os.Stat(path); err == nil {
+		if sys, ok := info.Sys().(*syscall.Stat_t); ok {
+			return free, fmt.Sprintf("dev:%d", sys.Dev), true
+		}
+	}
+	return free, fmt.Sprintf("fsid:%v", stat.Fsid), true
 }
 
 // LookPath resolves an external program on PATH.

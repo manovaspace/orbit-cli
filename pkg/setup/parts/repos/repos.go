@@ -261,8 +261,8 @@ func setHooksPath(ctx context.Context, s *engine.State, dir, hooksDir string) er
 }
 
 // planFastForward plans git merge --ff-only @{u} when the checkout is on its default branch, has a
-// clean tree and is behind its upstream. Any other state is left alone without a finding, except a
-// failed fetch, which is a warning.
+// clean tree and is behind its local upstream tracking branch. Plan() never performs a network
+// git fetch so --plan stays read-only.
 func planFastForward(ctx context.Context, s *engine.State, r manifest.RepoTarget, dir string, plan *engine.Plan) error {
 	branch, ok, err := gitOut(ctx, s, dir, "symbolic-ref", "--short", "HEAD")
 	if err != nil || !ok || branch != r.DefaultBranch {
@@ -271,17 +271,6 @@ func planFastForward(ctx context.Context, s *engine.State, r manifest.RepoTarget
 	status, ok, err := gitOut(ctx, s, dir, "status", "--porcelain")
 	if err != nil || !ok || status != "" {
 		return err
-	}
-
-	res, err := s.Env.RunEnv(ctx, "", []string{gitPrompt}, "git", "-C", dir, "fetch", "--quiet", "origin", r.DefaultBranch)
-	if err != nil || res.ExitCode != 0 {
-		plan.Findings = append(plan.Findings, engine.Finding{
-			Part:     partName,
-			Subject:  r.Path,
-			Message:  fmt.Sprintf("could not fetch %s: %s", r.Path, fetchReason(res, err)),
-			Severity: engine.SeverityWarn,
-		})
-		return nil
 	}
 
 	// No upstream makes rev-list fail, which leaves the checkout untouched.
@@ -374,16 +363,4 @@ func isDenied(res runner.Result) bool {
 		}
 	}
 	return false
-}
-
-// fetchReason is the first stderr line of a failed fetch, or the run error when git printed nothing.
-func fetchReason(res runner.Result, err error) string {
-	line, _, _ := strings.Cut(strings.TrimSpace(res.Stderr), "\n")
-	if line != "" {
-		return line
-	}
-	if err != nil {
-		return err.Error()
-	}
-	return fmt.Sprintf("git exited %d", res.ExitCode)
 }

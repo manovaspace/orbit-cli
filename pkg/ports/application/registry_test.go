@@ -120,7 +120,7 @@ func TestListServicesPagesAndProbes(t *testing.T) {
 		t.Fatalf("page 2 = %+v", page2)
 	}
 	beyond := svc.ListServices(context.Background(), ListOptions{Page: 9, Limit: 2})
-	if len(beyond.Services) != 0 || beyond.Services == nil {
+	if len(beyond.Services) != 0 || beyond.Services == nil || beyond.Start != 0 || beyond.End != 0 {
 		t.Fatalf("beyond page = %+v", beyond)
 	}
 }

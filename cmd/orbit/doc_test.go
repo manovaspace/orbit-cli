@@ -93,3 +93,17 @@ func TestDocJSONEnvelope(t *testing.T) {
 		t.Errorf("data = %v", data)
 	}
 }
+
+func TestDocInvalidFormatDoesNotCreateOutputDir(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "should-not-exist")
+	cmd := newRootCmdForTest(t)
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"doc", "-f", "invalid", "-o", target})
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("expected usage error for invalid format")
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("output directory %s created before format validation: %v", target, err)
+	}
+}

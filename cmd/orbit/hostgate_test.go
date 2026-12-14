@@ -154,14 +154,24 @@ func TestEnforceHost_SkipBypassAllowsDarwinServerCommand(t *testing.T) {
 	}
 }
 
-func TestCompletionZshOnly(t *testing.T) {
+func TestCompletionBashAndZsh(t *testing.T) {
 	root := newRootCmd()
-	comp, _, err := root.Find([]string{"completion", "bash"})
-	if err == nil && comp != nil && comp.Name() == "bash" {
-		t.Fatal("bash completion must not be registered")
+	bash, _, err := root.Find([]string{"completion", "bash"})
+	if err != nil || bash == nil || bash.Name() != "bash" {
+		t.Fatalf("bash completion required: %v", err)
 	}
 	zsh, _, err := root.Find([]string{"completion", "zsh"})
-	if err != nil || zsh == nil {
+	if err != nil || zsh == nil || zsh.Name() != "zsh" {
 		t.Fatalf("zsh completion required: %v", err)
+	}
+
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetArgs([]string{"completion", "bash"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("completion bash: %v", err)
+	}
+	if !strings.Contains(out.String(), "__start_orbit") {
+		t.Fatalf("unexpected bash completion output: %q", out.String()[:min(len(out.String()), 120)])
 	}
 }

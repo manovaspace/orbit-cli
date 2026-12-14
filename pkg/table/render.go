@@ -134,7 +134,9 @@ func (t *Table) Render(w io.Writer) error {
 		padded := padCell(title, renderedTitle, cellW, col.Align)
 		headerParts = append(headerParts, padded)
 	}
-	fmt.Fprintf(w, "%s%s\n", t.indent, strings.Join(headerParts, padStr))
+	if _, err := fmt.Fprintf(w, "%s%s\n", t.indent, strings.Join(headerParts, padStr)); err != nil {
+		return err
+	}
 
 	// Render Divider Line
 	if t.showDivider {
@@ -144,7 +146,9 @@ func (t *Table) Render(w io.Writer) error {
 		}
 		totalW += (numCols - 1) * t.padding
 		divider := t.dividerStyle.Render(strings.Repeat("─", totalW))
-		fmt.Fprintf(w, "%s%s\n", t.indent, divider)
+		if _, err := fmt.Fprintf(w, "%s%s\n", t.indent, divider); err != nil {
+			return err
+		}
 	}
 
 	// Calculate row slicing for pagination
@@ -213,10 +217,14 @@ func (t *Table) Render(w io.Writer) error {
 			padded := padCell(cellText, cellStyled, cellW, col.Align)
 			rowParts = append(rowParts, padded)
 		}
-		fmt.Fprintf(w, "%s%s\n", t.indent, strings.Join(rowParts, padStr))
+		if _, err := fmt.Fprintf(w, "%s%s\n", t.indent, strings.Join(rowParts, padStr)); err != nil {
+			return err
+		}
 
 		if row.Detail != "" {
-			fmt.Fprintf(w, "%s%s%s\n", t.indent, t.detailOffset(widths), t.detailStyle.Render(row.Detail))
+			if _, err := fmt.Fprintf(w, "%s%s%s\n", t.indent, t.detailOffset(widths), t.detailStyle.Render(row.Detail)); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -231,7 +239,9 @@ func (t *Table) Render(w io.Writer) error {
 			paginationInfo = fmt.Sprintf("Showing %d-%d of %d rows (Page %d/%d)", startIdx+1, endIdx, totalRows, t.page, totalPages)
 		}
 		footerText := t.dividerStyle.Render(paginationInfo)
-		fmt.Fprintf(w, "\n%s%s\n", t.indent, footerText)
+		if _, err := fmt.Fprintf(w, "\n%s%s\n", t.indent, footerText); err != nil {
+			return err
+		}
 	}
 
 	return nil

@@ -154,6 +154,10 @@ func planRepo(ctx context.Context, s *engine.State, target manifest.RepoTarget, 
 	}
 
 	newDB := hasNewDatabase(s, rs)
+	// During --plan / Engine.Check preview, services has not applied yet so s.NewDatabases is nil.
+	// Predict upcoming new databases for unmigrated repos declaring postgres databases so Seed
+	// actions appear in the plan preview.
+	plannedNewDB := newDB || (s.NewDatabases == nil && cur.MigratedHead == "" && rs.Services.Postgres != nil && len(rs.Services.Postgres.Databases) > 0)
 	if len(rs.Migrate) > 0 {
 		head, err := gitHead(ctx, s, dir)
 		if err != nil {
@@ -166,7 +170,7 @@ func planRepo(ctx context.Context, s *engine.State, target manifest.RepoTarget, 
 			repoActions = append(repoActions, commandActions(s, repo, dir, writes, rs.Migrate, done)...)
 		}
 	}
-	if (newDB || cur.PendingSeed) && len(rs.Seed) > 0 {
+	if (plannedNewDB || cur.PendingSeed) && len(rs.Seed) > 0 {
 		done := func(context.Context) error {
 			return record(s.FS, statePath, repo, func(e *entry) { e.PendingSeed = false })
 		}

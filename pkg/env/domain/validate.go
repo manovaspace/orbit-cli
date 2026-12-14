@@ -45,7 +45,7 @@ func ValidateValues(values map[string]string, schema *EnvSchema) []ValidationErr
 
 		case TypeURL:
 			u, err := url.ParseRequestURI(valTrimmed)
-			if err != nil || u.Scheme == "" || (u.Host == "" && u.Scheme != "file") {
+			if err != nil || u.Scheme == "" || u.Host == "" || strings.EqualFold(u.Scheme, "file") {
 				errors = append(errors, ValidationError{
 					Variable: v.Name,
 					Message:  fmt.Sprintf("variable %q must be a valid URL", v.Name),

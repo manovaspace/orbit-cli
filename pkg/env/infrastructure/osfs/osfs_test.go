@@ -47,3 +47,30 @@ func TestFindMissingRootFails(t *testing.T) {
 		t.Fatal("missing root treated as success")
 	}
 }
+
+func TestFindSkipsUnreadableDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	root := t.TempDir()
+	readable := filepath.Join(root, "ok", ".env.schema.yaml")
+	if err := os.MkdirAll(filepath.Dir(readable), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(readable, []byte("version: '1'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := filepath.Join(root, "locked")
+	if err := os.MkdirAll(unreadable, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(unreadable, 0o755) })
+
+	got, err := New().Find(root)
+	if err != nil {
+		t.Fatalf("Find failed on unreadable subdir: %v", err)
+	}
+	if len(got) != 1 || got[0] != readable {
+		t.Fatalf("got = %v, want [%q]", got, readable)
+	}
+}

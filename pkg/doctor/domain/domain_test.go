@@ -154,8 +154,12 @@ func TestEvaluatePortScan(t *testing.T) {
 	if res := EvaluatePortScan(map[int]bool{10000: false, 10050: false}); res.Status != StatusOK {
 		t.Errorf("free ports = %+v", res)
 	}
-	if res := EvaluatePortScan(map[int]bool{10000: false, 10050: true}); res.Status != StatusWarning {
+	res := EvaluatePortScan(map[int]bool{10000: false, 10050: true})
+	if res.Status != StatusWarning {
 		t.Errorf("bound ports = %+v", res)
+	}
+	if strings.Contains(res.FixSuggestion, "manova dev down") || !strings.Contains(res.FixSuggestion, "orbit") {
+		t.Errorf("FixSuggestion = %q, want orbit down/dev down hint without retired manova command", res.FixSuggestion)
 	}
 }
 

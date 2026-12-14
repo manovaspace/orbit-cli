@@ -203,6 +203,43 @@ func TestReportExitCode(t *testing.T) {
 	}
 }
 
+func TestParsePackageJSONDeterministicOrder(t *testing.T) {
+	raw := []byte(`{
+		"dependencies": {"zeta": "1.0.0", "alpha": "2.0.0", "mid": "3.0.0"},
+		"devDependencies": {"z-dev": "1.0.0", "a-dev": "1.0.0"}
+	}`)
+	first, err := ParsePackageJSON(raw)
+	if err != nil {
+		t.Fatalf("ParsePackageJSON: %v", err)
+	}
+	want := []Declaration{
+		{Section: "dependencies", Name: "alpha", Spec: "2.0.0"},
+		{Section: "dependencies", Name: "mid", Spec: "3.0.0"},
+		{Section: "dependencies", Name: "zeta", Spec: "1.0.0"},
+		{Section: "devDependencies", Name: "a-dev", Spec: "1.0.0"},
+		{Section: "devDependencies", Name: "z-dev", Spec: "1.0.0"},
+	}
+	if len(first.Declarations) != len(want) {
+		t.Fatalf("got %d declarations, want %d: %+v", len(first.Declarations), len(want), first.Declarations)
+	}
+	for i := range want {
+		if first.Declarations[i] != want[i] {
+			t.Errorf("decl[%d] = %+v, want %+v", i, first.Declarations[i], want[i])
+		}
+	}
+	for range 10 {
+		again, err := ParsePackageJSON(raw)
+		if err != nil {
+			t.Fatalf("ParsePackageJSON: %v", err)
+		}
+		for i := range want {
+			if again.Declarations[i] != want[i] {
+				t.Fatalf("non-deterministic decl[%d] = %+v, want %+v", i, again.Declarations[i], want[i])
+			}
+		}
+	}
+}
+
 func contains(values []string, wanted string) bool {
 	for _, value := range values {
 		if value == wanted {

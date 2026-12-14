@@ -328,7 +328,7 @@ func (s *Service) Allocate(_ context.Context, in AllocateInput) (AllocateResult,
 	}
 
 	slot := allocatedPort - domain.BasePort(projectID)
-	envVariable := fmt.Sprintf("export %s_PORT=%d", strings.ToUpper(strings.ReplaceAll(in.Service, "-", "_")), allocatedPort)
+	envVariable := fmt.Sprintf("export %s_PORT=%d", normalizeEnvService(in.Service), allocatedPort)
 
 	out := s.out()
 	title := s.UI.Title
@@ -354,6 +354,24 @@ func (s *Service) Allocate(_ context.Context, in AllocateInput) (AllocateResult,
 		EnvVariable: envVariable,
 		Reserved:    false,
 	}, nil
+}
+
+// normalizeEnvService uppercases name and replaces any non-alphanumeric
+// character with '_'.
+func normalizeEnvService(name string) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z':
+			b.WriteRune(r - 'a' + 'A')
+		case (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
 }
 
 // maxPort is the highest TCP port number.

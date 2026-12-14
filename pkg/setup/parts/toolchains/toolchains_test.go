@@ -640,3 +640,22 @@ func TestToolchainsGOPRIVATE(t *testing.T) {
 		}
 	})
 }
+
+func TestCommandOutputDistinguishesMissingBinaryFromNonZeroExit(t *testing.T) {
+	t.Run("missing binary returns error", func(t *testing.T) {
+		run := &runnertest.Fake{}
+		boom := errors.New("cannot run go")
+		run.On("go env GOPRIVATE", runner.Result{ExitCode: -1}, boom)
+		if _, err := commandOutput(context.Background(), run, "go", "env", "GOPRIVATE"); !errors.Is(err, boom) {
+			t.Fatalf("err = %v, want %v", err, boom)
+		}
+	})
+	t.Run("non-zero exit returns empty without error", func(t *testing.T) {
+		run := &runnertest.Fake{}
+		run.On("go env GOPRIVATE", runner.Result{ExitCode: 1}, errors.New("exit status 1"))
+		out, err := commandOutput(context.Background(), run, "go", "env", "GOPRIVATE")
+		if err != nil || out != "" {
+			t.Fatalf("out=%q err=%v, want empty, nil", out, err)
+		}
+	})
+}

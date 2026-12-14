@@ -12,11 +12,13 @@ import (
 // apt manages Debian packages on Ubuntu.
 type apt struct {
 	common
+	ctx context.Context
 }
 
 var _ Manager = (*apt)(nil)
 
 func (a *apt) Missing(ctx context.Context, names []string) ([]string, error) {
+	a.ctx = ctx
 	var out []string
 	for _, name := range names {
 		p, err := a.recipe(name)
@@ -84,7 +86,7 @@ func (a *apt) Install(names []string) []engine.Action {
 	}
 
 	var actions []engine.Action
-	if len(repoActions) > 0 && a.bootstrapNeeded() {
+	if len(repoActions) > 0 && a.bootstrapNeeded(a.ctx) {
 		actions = append(actions, a.bootstrapAction())
 		pkgs = slices.DeleteFunc(pkgs, func(pkg string) bool { return pkg == "curl" })
 	}
@@ -100,9 +102,12 @@ func (a *apt) Install(names []string) []engine.Action {
 
 // bootstrapNeeded reports whether curl or ca-certificates is missing, which the repository
 // recipes need. A query that fails is treated as missing: reinstalling is harmless.
-func (a *apt) bootstrapNeeded() bool {
+func (a *apt) bootstrapNeeded(ctx context.Context) bool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	for _, pkg := range []string{"ca-certificates", "curl"} {
-		if ok, err := a.packageInstalled(context.Background(), pkg); err != nil || !ok {
+		if ok, err := a.packageInstalled(ctx, pkg); err != nil || !ok {
 			return true
 		}
 	}
@@ -159,7 +164,11 @@ func (a *apt) clusterConfigured() bool {
 
 // clusterAction stops postgres-common from creating a main cluster at install time.
 func (a *apt) clusterAction() engine.Action {
-	script := "install -d /etc/postgresql-common && echo 'create_main_cluster = false' >> " + clusterConfig
+	prefix := ""
+	if data, err := a.fs.ReadFile(clusterConfig); err == nil && len(data) > 0 && data[len(data)-1] != '\n' {
+		prefix = "printf '\\n' >> " + clusterConfig + " && "
+	}
+	script := "install -d /etc/postgresql-common && " + prefix + "echo 'create_main_cluster = false' >> " + clusterConfig
 	return engine.Action{
 		Subject: pgAptPackage,
 		Summary: "disable the automatic main cluster for " + pgAptPackage,

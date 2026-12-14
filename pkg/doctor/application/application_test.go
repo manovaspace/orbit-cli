@@ -483,3 +483,39 @@ func TestDevToolsReportsOpenCodeOnly(t *testing.T) {
 		t.Errorf("opencode = %+v, want OK", results[0])
 	}
 }
+
+func TestSSHCheckWarnsOnAgentError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		out  ProbeResult
+		err  error
+	}{
+		{
+			name: "agent unreachable",
+			out:  ProbeResult{Output: "Could not open a connection to your authentication agent."},
+			err:  errors.New("exit status 2"),
+		},
+		{
+			name: "no identities",
+			out:  ProbeResult{Output: "The agent has no identities."},
+			err:  errors.New("exit status 1"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			probe := newFakeProbe()
+			probe.On("ssh-add -l", tc.out, tc.err)
+			probe.On("ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=3 -o UpdateHostKeys=no -o ControlMaster=no -o StrictHostKeyChecking=yes -T git@github.com",
+				ProbeResult{Output: "Hi dev! You've successfully authenticated"}, nil)
+			machine := newFakeHost(t.TempDir())
+			machine.env["SSH_AUTH_SOCK"] = "/tmp/agent"
+
+			results := (sshCheck{probe: probe, host: machine, remote: true}).Run(context.Background())
+			if len(results) < 1 {
+				t.Fatalf("expected at least 1 result, got %+v", results)
+			}
+			if results[0].Status != domain.StatusWarning {
+				t.Errorf("ssh-add failure status = %s, want %s (result: %+v)", results[0].Status, domain.StatusWarning, results[0])
+			}
+		})
+	}
+}

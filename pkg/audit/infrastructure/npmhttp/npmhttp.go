@@ -12,6 +12,10 @@ import (
 	"time"
 )
 
+// defaultHTTPClient is used when Registry.Client is nil so requests never hang
+// indefinitely on the timeout-less http.DefaultClient.
+var defaultHTTPClient = &http.Client{Timeout: 15 * time.Second}
+
 // Registry reads package versions from an npm-compatible registry.
 type Registry struct {
 	BaseURL string
@@ -30,7 +34,7 @@ func (r *Registry) Latest(ctx context.Context, pkg string) (string, error) {
 	}
 	client := r.Client
 	if client == nil {
-		client = http.DefaultClient
+		client = defaultHTTPClient
 	}
 	endpoint := r.BaseURL + "/" + url.PathEscape(pkg)
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)

@@ -136,3 +136,16 @@ func TestAllocateExhaustionIsFailed(t *testing.T) {
 		t.Errorf("exit = %d, want failed", clierr.ExitCode(err))
 	}
 }
+
+func TestAllocateNormalizesEnvVariable(t *testing.T) {
+	res, err := newService(new(bytes.Buffer), &fakeProbe{}).Allocate(context.Background(), AllocateInput{
+		Project: "0",
+		Service: "my-app.v1/api 2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.EnvVariable != "export MY_APP_V1_API_2_PORT=10010" {
+		t.Fatalf("EnvVariable = %q, want %q", res.EnvVariable, "export MY_APP_V1_API_2_PORT=10010")
+	}
+}

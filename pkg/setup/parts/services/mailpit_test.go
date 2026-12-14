@@ -68,8 +68,13 @@ func TestMailpitStopKillsOwnProcess(t *testing.T) {
 	r.alive[4242] = true
 	fake := &runnertest.Fake{}
 	fake.On("ps -p 4242", runner.Result{Stdout: "mailpit\n"}, nil)
+	mp := r.mailpit(fake)
+	mp.kill = func(pid int, sig syscall.Signal) error {
+		r.alive[pid] = false
+		return r.killFn(pid, sig)
+	}
 
-	if err := r.mailpit(fake).Stop(context.Background()); err != nil {
+	if err := mp.Stop(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if len(r.killed) != 1 || r.killed[0] != (killRecord{pid: 4242, sig: syscall.SIGTERM}) {
@@ -77,6 +82,25 @@ func TestMailpitStopKillsOwnProcess(t *testing.T) {
 	}
 	if _, err := os.Stat(pidPath); !os.IsNotExist(err) {
 		t.Fatalf("pid file still present: %v", err)
+	}
+}
+
+func TestMailpitStopKeepsPIDFileWhenProcessStillAlive(t *testing.T) {
+	r := newRig(t)
+	old := mailStopWait
+	mailStopWait = 200 * time.Millisecond
+	t.Cleanup(func() { mailStopWait = old })
+	pidPath := writePIDFile(t, r, 4242)
+	r.alive[4242] = true
+	fake := &runnertest.Fake{}
+	fake.On("ps -p 4242", runner.Result{Stdout: "mailpit\n"}, nil)
+
+	err := r.mailpit(fake).Stop(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "did not exit") {
+		t.Fatalf("Stop err = %v, want exit timeout error", err)
+	}
+	if _, statErr := os.Stat(pidPath); statErr != nil {
+		t.Fatalf("pid file removed before process exited: %v", statErr)
 	}
 }
 
@@ -171,8 +195,9 @@ func TestMailpitStartFailsWithoutListener(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), filepath.Join(r.stateDir, "mailpit.log")) {
 		t.Fatalf("Start error = %v, want a tool error naming the log", err)
 	}
-	if _, statErr := os.Stat(filepath.Join(r.stateDir, "mailpit.pid")); !os.IsNotExist(statErr) {
-		t.Fatalf("pid file written without a listener: %v", statErr)
+	data, readErr := os.ReadFile(filepath.Join(r.stateDir, "mailpit.pid"))
+	if readErr != nil || strings.TrimSpace(string(data)) != "4242" {
+		t.Fatalf("pid file after listener timeout = %q, err = %v; want 4242", data, readErr)
 	}
 }
 

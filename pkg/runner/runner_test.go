@@ -58,9 +58,12 @@ func TestExecNonZeroExit(t *testing.T) {
 }
 
 func TestExecMissingBinary(t *testing.T) {
-	_, err := Exec{}.Run(context.Background(), "", "orbit-command-that-does-not-exist")
+	res, err := Exec{}.Run(context.Background(), "", "orbit-command-that-does-not-exist")
 	if err == nil {
 		t.Fatal("Run returned nil error for a missing binary")
+	}
+	if res.ExitCode != -1 {
+		t.Errorf("res.ExitCode = %d, want -1", res.ExitCode)
 	}
 	if got := clierr.Code(err); got != "tool" {
 		t.Errorf("Code = %q, want %q", got, "tool")

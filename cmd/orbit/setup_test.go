@@ -525,3 +525,54 @@ func TestSetupRefusesRoot(t *testing.T) {
 		})
 	}
 }
+
+func TestSetupCancelledDoesNotPersistMachineYAML(t *testing.T) {
+	fx := newSetupFixture(t, "system")
+	stdinIsTerminal = func() bool { return true }
+
+	_, _, err := runCmd(t, newSetupCmd(), "1\nn\n", "--workspace", fx.root)
+	if err == nil {
+		t.Fatal("expected cancelled error")
+	}
+	if len(fx.ran) != 0 {
+		t.Fatalf("parts ran after cancellation: %v", fx.ran)
+	}
+	if _, statErr := os.Stat(fx.machine); !os.IsNotExist(statErr) {
+		t.Fatalf("machine.yaml persisted before confirmation: %v", statErr)
+	}
+}
+
+func TestSetupWithManifestNoDoublePrompt(t *testing.T) {
+	fx := newSetupFixture(t, "repos")
+	stdinIsTerminal = func() bool { return true }
+
+	out, _, err := runCmd(t, newSetupCmd(), "1\ny\n", "--workspace", fx.root)
+	if err != nil {
+		t.Fatalf("setup: %v\n%s", err, out)
+	}
+	if count := strings.Count(out, "Apply these changes?"); count != 1 {
+		t.Fatalf("Apply prompts = %d, want 1\n%s", count, out)
+	}
+	m, existed, err := spec.LoadMachine(fx.machine)
+	if err != nil || !existed || strings.Join(m.Projects, ",") != "a" {
+		t.Fatalf("machine = %+v existed=%v err=%v", m, existed, err)
+	}
+}
+
+func TestAddCancelledDoesNotPersistMachineYAML(t *testing.T) {
+	fx := newSetupFixture(t, "repos")
+	stdinIsTerminal = func() bool { return true }
+	fx.saveMachine(t, "a")
+
+	_, _, err := runCmd(t, newAddCmd(), "n\n", "b")
+	if err == nil {
+		t.Fatal("expected cancelled error")
+	}
+	m, _, err := spec.LoadMachine(fx.machine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(m.Projects, ",") != "a" {
+		t.Fatalf("projects = %v, want [a] (machine.yaml modified before confirmation)", m.Projects)
+	}
+}

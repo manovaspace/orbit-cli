@@ -34,6 +34,7 @@ var contractSkip = map[string]string{
 	"orbit down":                "stops the native services orbit started; mutates the host",
 	"orbit self-update":         "replaces the running binary",
 	"orbit uninstall":           "removes the running binary",
+	"orbit completion bash":     "emits a shell completion script, not a result envelope",
 	"orbit completion zsh":      "emits a shell completion script, not a result envelope",
 }
 

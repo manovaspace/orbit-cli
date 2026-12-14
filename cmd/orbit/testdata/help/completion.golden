@@ -4,6 +4,7 @@ Usage:
   orbit completion [command]
 
 Available Commands:
+  bash        Generate the autocompletion script for bash
   zsh         Generate the autocompletion script for zsh
 
 Flags:

@@ -283,6 +283,17 @@ func portShowing(result portsapp.ListResult) string {
 	}
 }
 
+func serviceShowing(result portsapp.ServiceListResult) string {
+	switch {
+	case result.TotalServices == 0:
+		return "0 of 0 services"
+	case len(result.Services) == 0 || result.Start >= result.End:
+		return fmt.Sprintf("page %d of %d (no services on this page, total: %d)", result.Page, result.TotalPages, result.TotalServices)
+	default:
+		return fmt.Sprintf("showing %d-%d of %d (page %d/%d)", result.Start+1, result.End, result.TotalServices, result.Page, result.TotalPages)
+	}
+}
+
 // renderPortAllocate writes the suggestion the service used to print.
 func renderPortAllocate(p *render.Printer, result portsapp.AllocateResult) {
 	p.Title("Port allocation")
@@ -314,7 +325,7 @@ func renderServiceList(p *render.Printer, result portsapp.ServiceListResult, reg
 	p.KV("Registry", registryPath)
 	p.KV("Services", fmt.Sprintf("%d", result.TotalServices))
 	if result.Limit > 0 {
-		p.KV("Showing", fmt.Sprintf("showing %d-%d of %d (page %d/%d)", result.Start+1, result.End, result.TotalServices, result.Page, result.TotalPages))
+		p.KV("Showing", serviceShowing(result))
 	}
 
 	if len(result.Services) == 0 {

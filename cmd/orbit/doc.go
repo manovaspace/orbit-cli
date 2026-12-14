@@ -35,6 +35,17 @@ func newDocCmd() *cobra.Command {
 				uiOut = io.Discard
 			}
 
+			normalized := format
+			switch format {
+			case "man":
+			case "markdown", "md":
+				normalized = "markdown"
+			default:
+				docErr := clierr.Usage(fmt.Sprintf("unsupported format %q, use 'man' or 'markdown'", format))
+				writeDocFailure(out, jsonFlag, docErr)
+				return docErr
+			}
+
 			if err := os.MkdirAll(outputDir, 0755); err != nil {
 				docErr := clierr.Wrap(err, clierr.Failed("failed to create output directory"))
 				writeDocFailure(out, jsonFlag, docErr)
@@ -42,8 +53,7 @@ func newDocCmd() *cobra.Command {
 			}
 
 			root := cmd.Root()
-			normalized := format
-			switch format {
+			switch normalized {
 			case "man":
 				header := &doc.GenManHeader{
 					Title:   "ORBIT",
@@ -62,18 +72,13 @@ func newDocCmd() *cobra.Command {
 					return docErr
 				}
 				fmt.Fprintf(uiOut, "  %s  Man pages generated at %s\n", iconOK, codeStyle.Render(outputDir))
-			case "markdown", "md":
-				normalized = "markdown"
+			case "markdown":
 				if err := doc.GenMarkdownTree(root, outputDir); err != nil {
 					docErr := clierr.Wrap(err, clierr.Failed("failed to generate markdown docs"))
 					writeDocFailure(out, jsonFlag, docErr)
 					return docErr
 				}
 				fmt.Fprintf(uiOut, "  %s  Markdown documentation generated at %s\n", iconOK, codeStyle.Render(outputDir))
-			default:
-				docErr := clierr.Usage(fmt.Sprintf("unsupported format %q, use 'man' or 'markdown'", format))
-				writeDocFailure(out, jsonFlag, docErr)
-				return docErr
 			}
 
 			if jsonFlag {

@@ -53,7 +53,7 @@ func (s *Service) ListServices(_ context.Context, opts ListOptions) ServiceListR
 			display = all[startIdx:endIdx]
 		} else {
 			display = nil
-			startIdx, endIdx = total, total
+			startIdx, endIdx = 0, 0
 		}
 	} else {
 		endIdx = total

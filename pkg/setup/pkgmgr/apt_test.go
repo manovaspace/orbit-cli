@@ -288,3 +288,58 @@ func TestAptNonInteractiveOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestAptClusterActionAppendsNewlineWhenMissing(t *testing.T) {
+	files := map[string]string{clusterConfig: "# existing without newline"}
+	s, _, tty := aptState(t, files)
+	tty.On("sudo", runner.Result{}, nil)
+	mgr, err := ForLookPath(s, noLookPath)
+	if err != nil {
+		t.Fatalf("ForLookPath: %v", err)
+	}
+	actions := mgr.Install([]string{"postgres"})
+	if len(actions) < 2 {
+		t.Fatalf("actions = %d, want >= 2", len(actions))
+	}
+	if err := actions[1].Do(context.Background()); err != nil {
+		t.Fatalf("cluster Do: %v", err)
+	}
+	got := tty.Calls()[0].Args[2]
+	if !strings.Contains(got, "printf '\\n' >> "+clusterConfig+" && echo 'create_main_cluster = false' >> "+clusterConfig) {
+		t.Fatalf("cluster script = %q, want leading newline before append", got)
+	}
+}
+
+func TestAptBootstrapUsesCallerContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	run := &runnertest.Fake{}
+	run.On("dpkg-query -W -f=${Status} git", runner.Result{Stdout: "install ok installed"}, nil)
+	run.On("dpkg-query -W -f=${Status} ca-certificates", runner.Result{Stdout: "install ok installed"}, nil)
+	run.On("dpkg-query -W -f=${Status} curl", runner.Result{Stdout: "install ok installed"}, nil)
+	s := &engine.State{Platform: "linux", Run: run, Tty: &runnertest.Fake{}, FS: mapFS{}}
+	mgr, err := ForLookPath(s, noLookPath)
+	if err != nil {
+		t.Fatalf("ForLookPath: %v", err)
+	}
+	_, _ = mgr.Missing(ctx, []string{"git"})
+	actions := mgr.Install([]string{"gh"})
+	// When ctx is already cancelled, packageInstalled returns ctx.Err() != nil so bootstrapNeeded returns true.
+	if len(actions) == 0 || actions[0].Summary != "Install apt prerequisites" {
+		t.Fatalf("actions = %+v, want bootstrap action when caller ctx is cancelled", actions)
+	}
+}
+
+func TestMissingPropagatesExitCodeMinusOne(t *testing.T) {
+	broken := errors.New("cannot run dpkg-query")
+	s, run, _ := aptState(t, nil)
+	run.On("dpkg-query -W -f=${Status} git", runner.Result{ExitCode: -1}, broken)
+	mgr, err := ForLookPath(s, noLookPath)
+	if err != nil {
+		t.Fatalf("ForLookPath: %v", err)
+	}
+	if _, err := mgr.Missing(context.Background(), []string{"git"}); !errors.Is(err, broken) {
+		t.Fatalf("Missing err = %v, want %v", err, broken)
+	}
+}

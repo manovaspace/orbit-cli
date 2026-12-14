@@ -315,7 +315,7 @@ func EvaluatePortScan(scanResults map[int]bool) DiagnosticResult {
 			Name:          name,
 			Status:        StatusWarning,
 			Message:       fmt.Sprintf("Found %d bound port(s) in range 10000-10300: %v", len(inUse), inUse),
-			FixSuggestion: "Stop conflicting processes or run 'manova dev down' to free dev ports.",
+			FixSuggestion: "Stop conflicting processes or run 'orbit down' (or 'orbit dev down') to free dev ports.",
 		}
 	}
 

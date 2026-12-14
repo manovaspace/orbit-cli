@@ -113,6 +113,43 @@ func (s *setupSession) confirm(preview []engine.PartResult) bool {
 	return false
 }
 
+// applyAndSave runs parts with the session's confirmation and persists m only after confirmation
+// succeeds (or when nothing was pending).
+func (s *setupSession) applyAndSave(st *engine.State, parts []engine.Part, m spec.Machine) (engine.Result, error) {
+	saved := false
+	save := func() error {
+		if saved {
+			return nil
+		}
+		if err := spec.SaveMachine(machinePath(), m); err != nil {
+			return err
+		}
+		saved = true
+		return nil
+	}
+	var saveErr error
+	e := engine.Engine{
+		Parts: parts,
+		Confirm: func(preview []engine.PartResult) bool {
+			if !s.confirm(preview) {
+				return false
+			}
+			saveErr = save()
+			return saveErr == nil
+		},
+	}
+	res, err := e.Apply(s.cmd.Context(), st)
+	if saveErr != nil {
+		return res, saveErr
+	}
+	if err == nil {
+		if err := save(); err != nil {
+			return res, err
+		}
+	}
+	return res, err
+}
+
 // apply runs parts with the session's confirmation.
 func (s *setupSession) apply(st *engine.State, parts []engine.Part) (engine.Result, error) {
 	e := engine.Engine{Parts: parts, Confirm: s.confirm}
@@ -190,22 +227,20 @@ func runSetup(cmd *cobra.Command, f *setupFlags) error {
 			return err
 		}
 	}
-	if setupFlagsChanged(cmd) {
+	if st.Manifest == nil && setupFlagsChanged(cmd) {
 		// Flags are saved before the handbook phase so a failed run keeps them.
 		// Project names wait for the manifest: until it exists the saved list is kept.
 		keep := m
-		if st.Manifest == nil {
-			prev, _, err := spec.LoadMachine(machinePath())
-			if err != nil {
-				return err
-			}
-			keep.Projects = prev.Projects
+		prev, _, err := spec.LoadMachine(machinePath())
+		if err != nil {
+			return err
 		}
+		keep.Projects = prev.Projects
 		if err := spec.SaveMachine(machinePath(), keep); err != nil {
 			return err
 		}
 	}
-	if st.Manifest == nil || len(m.Projects) == 0 {
+	if st.Manifest == nil {
 		// Phase one: the handbook provides the project list, so it runs before the prompt.
 		res, err := s.apply(st, filterParts(defaultParts(), "system", "identity", "handbook"))
 		if err != nil {
@@ -222,23 +257,20 @@ func runSetup(cmd *cobra.Command, f *setupFlags) error {
 		if st.Manifest == nil {
 			return clierr.Failed("the workspace manifest is missing after the handbook phase")
 		}
-		if len(m.Projects) == 0 {
-			chosen, err := s.chooseProjects(st.Manifest)
-			if err != nil {
-				return err
-			}
-			m.Projects = chosen
-		}
-		if err := checkProjectNames(st.Manifest, m.Projects); err != nil {
+	}
+	if len(m.Projects) == 0 {
+		chosen, err := s.chooseProjects(st.Manifest)
+		if err != nil {
 			return err
 		}
+		m.Projects = chosen
 	}
-
-	if err := spec.SaveMachine(machinePath(), m); err != nil {
+	if err := checkProjectNames(st.Manifest, m.Projects); err != nil {
 		return err
 	}
+
 	st.Machine = m
-	res, err := s.apply(st, defaultParts())
+	res, err := s.applyAndSave(st, defaultParts(), m)
 	shell := toolchains.LoginShell(cmd.Context(), st.Run, st.Platform, os.Getenv("SHELL"))
 	return s.emit(res, err, nil, setupDoneMessage(shell))
 }
@@ -479,9 +511,6 @@ func changeProjects(cmd *cobra.Command, f *setupFlags, names []string, add bool)
 		}
 	}
 	m.Projects = projects
-	if err := spec.SaveMachine(machinePath(), m); err != nil {
-		return err
-	}
 
 	st.Machine = m
 	var notSelected []string
@@ -496,7 +525,7 @@ func changeProjects(cmd *cobra.Command, f *setupFlags, names []string, add bool)
 			}
 		}
 	}
-	res, err := s.apply(st, defaultParts())
+	res, err := s.applyAndSave(st, defaultParts(), m)
 	var extra func(*render.Printer)
 	if len(notSelected) > 0 {
 		extra = func(p *render.Printer) {
