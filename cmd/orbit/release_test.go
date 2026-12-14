@@ -87,7 +87,7 @@ func releaseRepoDir(root string) string {
 
 func expectReleaseStatusAnswers(fake *runnertest.Fake, root string) {
 	dir := releaseRepoDir(root)
-	fake.On("git -C "+dir+" rev-parse origin/main", runner.Result{Stdout: "abcdef123456\n"}, nil)
+	fake.On("git -C "+dir+" rev-parse --verify --end-of-options", runner.Result{Stdout: "abcdef123456\n"}, nil)
 	fake.On("git -C "+dir+" tag --list", runner.Result{Stdout: "v0.9.5\nv0.9.4\n"}, nil)
 	fake.On("gh pr list -R manovaspace/orbit-cli", runner.Result{Stdout: `[{"number":12,"title":"chore: version packages","headRefName":"changeset-release/main","baseRefName":"main","author":{"login":"release-bot"},"url":"https://github.com/manovaspace/orbit-cli/pull/12"}]`}, nil)
 	fake.On("gh pr checks 12 -R manovaspace/orbit-cli", runner.Result{Stdout: `[{"name":"release-check","bucket":"pass"}]`}, nil)
@@ -172,7 +172,7 @@ func TestReleaseStatusJSON(t *testing.T) {
 func TestReleaseStatusUnreadableIsUnverified(t *testing.T) {
 	fake, root := setupReleaseCommand(t)
 	dir := releaseRepoDir(root)
-	fake.On("git -C "+dir+" rev-parse origin/main", runner.Result{Stdout: "abcdef123456\n"}, nil)
+	fake.On("git -C "+dir+" rev-parse --verify --end-of-options", runner.Result{Stdout: "abcdef123456\n"}, nil)
 	fake.On("git -C "+dir+" tag --list", runner.Result{}, nil)
 	fake.On("gh pr list -R manovaspace/orbit-cli", runner.Result{}, &releaseFakeError{})
 

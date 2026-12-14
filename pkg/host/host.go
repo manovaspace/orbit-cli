@@ -6,13 +6,10 @@ import (
 )
 
 type Input struct {
-	GOOS       string
-	GOARCH     string
-	OSRelease  map[string]string
-	Virt       string // native | wsl2 | wsl1
-	LoginShell string
-	Home       string
-	Path       string
+	GOOS      string
+	GOARCH    string
+	OSRelease map[string]string
+	Virt      string // native | wsl2 | wsl1
 }
 
 type Failure struct {
@@ -64,7 +61,7 @@ func Format(r Report) string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("Orbit supports Ubuntu 24.04 or 26.04 LTS (amd64) and macOS (arm64 or amd64), .\n")
+	b.WriteString("Orbit supports Ubuntu 24.04 or 26.04 LTS (amd64) and macOS (arm64 or amd64).\n")
 	for _, f := range r.Failures {
 		fmt.Fprintf(&b, "  - %s: %s\n", f.Code, f.Message)
 	}

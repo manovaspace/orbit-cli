@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/manovaspace/orbit-cli/pkg/clierr"
 	inviteapp "github.com/manovaspace/orbit-cli/pkg/invite/application"
 	invitedomain "github.com/manovaspace/orbit-cli/pkg/invite/domain"
 	invitefilestore "github.com/manovaspace/orbit-cli/pkg/invite/infrastructure/filestore"
@@ -268,10 +269,10 @@ func TestInviteCreateWithStorePath(t *testing.T) {
 	}
 }
 
-func TestInviteCreateCmd_WithTOTP(t *testing.T) {
+func TestInviteCreateCmd_TOTPRetired(t *testing.T) {
 	tempDir := t.TempDir()
 	storePath := filepath.Join(tempDir, "invites.json")
-	ownerPath, ownerRec := createTestVerifiedOwnerStore(t, tempDir)
+	ownerPath, _ := createTestVerifiedOwnerStore(t, tempDir)
 
 	buf := new(bytes.Buffer)
 	cmd := newRootCmdForTest(t)
@@ -286,36 +287,30 @@ func TestInviteCreateCmd_WithTOTP(t *testing.T) {
 		"--no-send",
 	})
 
-	if err := cmd.Execute(); err != nil {
-		t.Fatalf("invite create --totp failed: %v", err)
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("expected invite create --totp to fail")
 	}
+	if clierr.Code(err) != clierr.CodeUsage {
+		t.Errorf("clierr.Code(err) = %q, want %q (err: %v)", clierr.Code(err), clierr.CodeUsage, err)
+	}
+	if !strings.Contains(err.Error(), "--totp is retired") {
+		t.Errorf("unexpected error message: %v", err)
+	}
+}
 
-	out := buf.String()
-	if !strings.Contains(out, "TOTP Secret:") {
-		t.Errorf("output missing TOTP Secret label:\n%s", out)
-	}
-	if !strings.Contains(out, "TOTP URI:") {
-		t.Errorf("output missing TOTP URI label:\n%s", out)
-	}
+func TestInviteRevokeTooManyArgsIsUsage(t *testing.T) {
+	cmd := newRootCmdForTest(t)
+	cmd.SetOut(new(bytes.Buffer))
+	cmd.SetErr(new(bytes.Buffer))
+	cmd.SetArgs([]string{"invite", "revoke", "one", "two"})
 
-	store, err := invitefilestore.NewStore(storePath)
-	if err != nil {
-		t.Fatalf("NewStore failed: %v", err)
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("expected invite revoke with 2 args to fail")
 	}
-	records, err := store.ListInvites()
-	if err != nil || len(records) != 1 {
-		t.Fatalf("expected 1 record, got %v (err: %v)", len(records), err)
-	}
-
-	claims, err := invitedomain.ValidateToken(records[0].Token, []byte(ownerRec.RootSigningSecret))
-	if err != nil {
-		t.Fatalf("ValidateToken failed: %v", err)
-	}
-	if claims.Metadata == nil || claims.Metadata["otpauth"] == "" {
-		t.Fatal("expected claims.Metadata['otpauth'] to be set")
-	}
-	if !strings.HasPrefix(claims.Metadata["otpauth"], "otpauth://totp/Orbit:totp-user@example.com?") {
-		t.Errorf("unexpected otpauth prefix: %q", claims.Metadata["otpauth"])
+	if clierr.Code(err) != clierr.CodeUsage {
+		t.Errorf("clierr.Code(err) = %q, want %q (err: %v)", clierr.Code(err), clierr.CodeUsage, err)
 	}
 }
 

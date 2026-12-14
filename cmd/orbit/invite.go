@@ -1,11 +1,12 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/manovaspace/orbit-cli/pkg/clierr"
 
 	inviteapp "github.com/manovaspace/orbit-cli/pkg/invite/application"
 	invitedomain "github.com/manovaspace/orbit-cli/pkg/invite/domain"
@@ -89,6 +90,12 @@ func newInviteCreateCmd() *cobra.Command {
 		Long:  "Generates a HMAC-SHA256 signed invite token for a developer email address with specified scope and expiration.",
 		Args:  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if totpFlag {
+				err := clierr.Usage("--totp is retired; TOTP enrollment is handled by Keycloak")
+				identityWriteFailure(cmd.OutOrStdout(), jsonFlag, err)
+				return err
+			}
+
 			var email string
 			var createAlias bool
 			if len(args) > 0 {
@@ -100,7 +107,7 @@ func newInviteCreateCmd() *cobra.Command {
 
 			if interactiveFlag {
 				if !istty.IsInteractiveSession() {
-					err := errors.New("interactive mode requires an active terminal session")
+					err := clierr.Usage("interactive mode requires an active terminal session")
 					identityWriteFailure(cmd.OutOrStdout(), jsonFlag, err)
 					return err
 				}
@@ -119,7 +126,7 @@ func newInviteCreateCmd() *cobra.Command {
 
 			svc, err := inviteService(cmd, storeFileFlag, ownerStoreFlag)
 			if err != nil {
-				err = fmt.Errorf("failed to initialize invite store: %w", err)
+				err = clierr.Wrap(err, clierr.Usage("failed to initialize invite store"))
 				identityWriteFailure(cmd.OutOrStdout(), jsonFlag, err)
 				return err
 			}
@@ -223,7 +230,8 @@ func newInviteCreateCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&insecureFlag, "insecure", false, "Bypass owner verification check (development only)")
 	cmd.Flags().BoolVarP(&sendFlag, "send", "m", true, "Dispatch onboarding invitation email via SMTP (default: true)")
 	cmd.Flags().BoolVar(&noSendFlag, "no-send", false, "Suppress dispatching onboarding invitation email")
-	cmd.Flags().BoolVar(&totpFlag, "totp", false, "Generate a 2FA TOTP secret and embed a QR code in the setup link")
+	cmd.Flags().BoolVar(&totpFlag, "totp", false, "Deprecated: TOTP is no longer issued in invite tokens")
+	_ = cmd.Flags().MarkHidden("totp")
 	cmd.Flags().StringVar(&smtpHostFlag, "smtp-host", "", "SMTP server host (default: $ORBIT_SMTP_HOST or mail.manova.space)")
 	cmd.Flags().StringVar(&smtpPortFlag, "smtp-port", "", "SMTP server port (default: $ORBIT_SMTP_PORT or 587)")
 	cmd.Flags().StringVar(&smtpFromFlag, "smtp-from", "", "Sender email address (default: $ORBIT_SMTP_FROM)")
@@ -408,14 +416,14 @@ func newInviteRevokeCmd() *cobra.Command {
 			out := cmd.OutOrStdout()
 
 			if len(args) > 1 {
-				err := errors.New("accepts at most 1 arg(s), received multiple")
+				err := clierr.Usage("accepts at most 1 arg(s), received multiple")
 				identityWriteFailure(out, jsonFlag, err)
 				return err
 			}
 
 			svc, err := inviteService(cmd, storeFileFlag, "")
 			if err != nil {
-				err = fmt.Errorf("failed to initialize invite store: %w", err)
+				err = clierr.Wrap(err, clierr.Usage("failed to initialize invite store"))
 				identityWriteFailure(out, jsonFlag, err)
 				return err
 			}

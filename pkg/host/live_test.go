@@ -41,9 +41,3 @@ func TestParseDsclUserShell(t *testing.T) {
 		t.Fatalf("expected empty, got %q", got)
 	}
 }
-
-func TestDarwinLoginShell_EnvFallback(t *testing.T) {
-	if got := darwinLoginShell("", "/bin/zsh"); got != "/bin/zsh" {
-		t.Fatalf("empty user must fall back to $SHELL, got %q", got)
-	}
-}

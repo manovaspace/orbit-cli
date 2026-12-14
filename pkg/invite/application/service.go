@@ -214,17 +214,8 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (CreateResult, err
 		metadata = map[string]string{"create_alias": "true"}
 	}
 
-	var totpSecret, totpURI string
 	if in.TOTP {
-		secretVal, uriVal, err := domain.GenerateTOTP("Orbit", email)
-		if err != nil {
-			return CreateResult{}, clierr.Wrap(err, clierr.Failed("failed to generate TOTP secret"))
-		}
-		totpSecret, totpURI = secretVal, uriVal
-		if metadata == nil {
-			metadata = make(map[string]string)
-		}
-		metadata["otpauth"] = uriVal
+		return CreateResult{}, clierr.Usage("--totp is retired; TOTP enrollment is handled by Keycloak")
 	}
 
 	createdBy := ""
@@ -255,8 +246,6 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (CreateResult, err
 		InviteID:       claims.ID,
 		IssuedAt:       claims.IssuedAt,
 		ExpiresAt:      claims.ExpiresAt,
-		TOTPSecret:     totpSecret,
-		TOTPURI:        totpURI,
 		FallbackSecret: isFallback,
 		Record:         issued.Record,
 	}

@@ -3,8 +3,10 @@ package gitcli
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
+	"github.com/manovaspace/orbit-cli/pkg/clierr"
 	"github.com/manovaspace/orbit-cli/pkg/runner"
 	"github.com/manovaspace/orbit-cli/pkg/workspace/domain"
 )
@@ -77,12 +79,21 @@ func (g *Git) Fetch(ctx context.Context, dir string) error {
 
 // MergeFFOnly merges ref into the current branch without a merge commit.
 func (g *Git) MergeFFOnly(ctx context.Context, dir, ref string) (string, error) {
-	res, err := g.run(ctx, dir, "merge", "--ff-only", ref)
+	if err := validateArg("ref", ref); err != nil {
+		return "", err
+	}
+	res, err := g.run(ctx, dir, "merge", "--ff-only", "--", ref)
 	return combinedOutput(res), err
 }
 
 // Clone clones remoteURL into dest, optionally from dir.
 func (g *Git) Clone(ctx context.Context, dir, remoteURL, dest string) (string, error) {
+	if err := validateArg("remote URL", remoteURL); err != nil {
+		return "", err
+	}
+	if err := validateArg("destination", dest); err != nil {
+		return "", err
+	}
 	args := []string{"clone", "--", remoteURL, dest}
 	var res runner.Result
 	var err error
@@ -109,6 +120,13 @@ func (e *commandError) Error() string {
 }
 
 func (e *commandError) Unwrap() error { return e.err }
+
+func validateArg(kind, val string) error {
+	if val == "" || strings.HasPrefix(val, "-") {
+		return clierr.Usage(fmt.Sprintf("invalid %s %q: must not be empty or start with '-'", kind, val))
+	}
+	return nil
+}
 
 func combinedOutput(res runner.Result) string {
 	stdout := strings.TrimSpace(res.Stdout)

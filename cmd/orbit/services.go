@@ -26,79 +26,114 @@ type servicesResult struct {
 	Services []serviceRow `json:"services"`
 }
 
+// upResult is the data of `o up --json`.
+type upResult struct {
+	Actions  []string         `json:"actions"`
+	Findings []engine.Finding `json:"findings,omitempty"`
+	External bool             `json:"external,omitempty"`
+}
+
+// downResult is the data of `o down --json`.
+type downResult struct {
+	Stopped  []string `json:"stopped"`
+	External bool     `json:"external,omitempty"`
+}
+
 func newUpCmd() *cobra.Command {
-	return &cobra.Command{
+	var jsonFlag bool
+	cmd := &cobra.Command{
 		Use:   "up",
 		Short: "Start the local services this machine needs",
 		Long:  "Start the native Postgres cluster and Mailpit that the selected repositories declare, creating the cluster and missing databases first. Services are left running; stop them with 'o down'. With services: external in machine.yaml, nothing is checked or started and the command exits 0.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			p := render.NewPrinter(cmd.OutOrStdout())
+			out := cmd.OutOrStdout()
 			s, err := newSetupState(ctx, true)
 			if err != nil {
-				return err
+				return render.EmitFailure(out, jsonFlag, err)
 			}
 			if s.Machine.Services == "external" {
-				p.Line(render.StatusInfo, "services are external; nothing to start")
-				return p.Err()
+				result := upResult{Actions: []string{}, External: true}
+				return render.Emit(out, jsonFlag, result, func(p *render.Printer) error {
+					p.Line(render.StatusInfo, "services are external; nothing to start")
+					return nil
+				})
 			}
 
 			e := engine.Engine{Parts: []engine.Part{localservices.New()}}
 			res, applyErr := e.Apply(ctx, s)
+			result := upResult{Actions: []string{}}
 			for _, pr := range res.Parts {
-				for _, action := range pr.Actions {
-					p.Line(render.StatusOK, action)
-				}
-				for _, f := range pr.Findings {
-					p.Line(findingStatus(f), f.Message)
-				}
-				if pr.Error != "" {
-					p.Line(render.StatusFail, pr.Error)
-				}
-				if len(pr.Actions) == 0 && pr.Status == engine.StatusOK {
-					p.Line(render.StatusOK, "services already running")
-				}
+				result.Actions = append(result.Actions, pr.Actions...)
+				result.Findings = append(result.Findings, pr.Findings...)
 			}
-			if err := p.Err(); err != nil {
-				return err
-			}
-			return applyErr
+			return render.EmitFindings(out, jsonFlag, result, applyErr, func(p *render.Printer) error {
+				for _, pr := range res.Parts {
+					for _, action := range pr.Actions {
+						p.Line(render.StatusOK, action)
+					}
+					for _, f := range pr.Findings {
+						p.Line(findingStatus(f), f.Message)
+					}
+					if pr.Error != "" {
+						p.Line(render.StatusFail, pr.Error)
+					}
+					if len(pr.Actions) == 0 && pr.Status == engine.StatusOK {
+						p.Line(render.StatusOK, "services already running")
+					}
+				}
+				return nil
+			})
 		},
 	}
+	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Print the result as a JSON envelope")
+	return cmd
 }
 
 func newDownCmd() *cobra.Command {
-	return &cobra.Command{
+	var jsonFlag bool
+	cmd := &cobra.Command{
 		Use:   "down",
 		Short: "Stop the local services orbit started",
 		Long:  "Stop Mailpit and the orbit-owned Postgres cluster. A server that orbit did not start, or an external one, is left alone.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			p := render.NewPrinter(cmd.OutOrStdout())
+			out := cmd.OutOrStdout()
 			s, err := newSetupState(ctx, true)
 			if err != nil {
-				return err
+				return render.EmitFailure(out, jsonFlag, err)
 			}
 			if s.Machine.Services == "external" {
-				p.Line(render.StatusInfo, "services are external; nothing to stop")
-				return p.Err()
+				result := downResult{Stopped: []string{}, External: true}
+				return render.Emit(out, jsonFlag, result, func(p *render.Printer) error {
+					p.Line(render.StatusInfo, "services are external; nothing to stop")
+					return nil
+				})
 			}
 
 			stopped, err := localservices.Down(ctx, s)
 			if err != nil {
-				return err
+				return render.EmitFailure(out, jsonFlag, err)
 			}
-			if len(stopped) == 0 {
-				p.Line(render.StatusInfo, "no orbit-owned services running")
+			if stopped == nil {
+				stopped = []string{}
 			}
-			for _, name := range stopped {
-				p.Line(render.StatusOK, "stopped "+name)
-			}
-			return p.Err()
+			result := downResult{Stopped: stopped}
+			return render.Emit(out, jsonFlag, result, func(p *render.Printer) error {
+				if len(stopped) == 0 {
+					p.Line(render.StatusInfo, "no orbit-owned services running")
+				}
+				for _, name := range stopped {
+					p.Line(render.StatusOK, "stopped "+name)
+				}
+				return nil
+			})
 		},
 	}
+	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Print the result as a JSON envelope")
+	return cmd
 }
 
 func newServicesCmd() *cobra.Command {

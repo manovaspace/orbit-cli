@@ -5,9 +5,11 @@ package handbook
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/manovaspace/orbit-cli/pkg/clierr"
@@ -97,11 +99,17 @@ func cloneAction(s *engine.State, dir string, remove bool) (engine.Plan, error) 
 					return clierr.Wrap(err, clierr.Failed("cannot remove partial "+dir))
 				}
 			}
+			if url == "" || strings.HasPrefix(url, "-") {
+				return clierr.Usage(fmt.Sprintf("invalid clone URL %q: must not be empty or start with '-'", url))
+			}
+			if dir == "" || strings.HasPrefix(dir, "-") {
+				return clierr.Usage(fmt.Sprintf("invalid clone directory %q: must not be empty or start with '-'", dir))
+			}
 			if err := s.FS.MkdirAll(s.Root, 0o755); err != nil {
 				return clierr.Wrap(err, clierr.Failed("cannot create "+s.Root))
 			}
 			// GIT_TERMINAL_PROMPT=0 makes a missing credential fail the clone instead of hanging on a prompt.
-			if _, err := s.Env.RunEnv(ctx, "", []string{"GIT_TERMINAL_PROMPT=0"}, "git", "clone", "--filter=blob:none", url, dir); err != nil {
+			if _, err := s.Env.RunEnv(ctx, "", []string{"GIT_TERMINAL_PROMPT=0"}, "git", "clone", "--filter=blob:none", "--", url, dir); err != nil {
 				return err
 			}
 			return s.Reload()

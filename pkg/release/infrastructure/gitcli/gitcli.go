@@ -3,6 +3,7 @@ package gitcli
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/manovaspace/orbit-cli/pkg/clierr"
@@ -26,7 +27,10 @@ func (g *Git) run(ctx context.Context, dir string, args ...string) (runner.Resul
 
 // RevParse resolves ref to a commit SHA.
 func (g *Git) RevParse(ctx context.Context, dir, ref string) (string, error) {
-	res, err := g.run(ctx, dir, "rev-parse", ref)
+	if err := validateRef("ref", ref); err != nil {
+		return "", err
+	}
+	res, err := g.run(ctx, dir, "rev-parse", "--verify", "--end-of-options", ref)
 	if err != nil {
 		return "", gitError(err, res)
 	}
@@ -51,7 +55,10 @@ func (g *Git) LatestTag(ctx context.Context, dir string) (string, error) {
 // RemoteTagExists asks origin whether it has the tag. An empty ls-remote answer
 // means origin has no such tag.
 func (g *Git) RemoteTagExists(ctx context.Context, dir, tag string) (bool, error) {
-	res, err := g.run(ctx, dir, "ls-remote", "--tags", "origin", "refs/tags/"+tag)
+	if err := validateRef("tag", tag); err != nil {
+		return false, err
+	}
+	res, err := g.run(ctx, dir, "ls-remote", "--tags", "--", "origin", "refs/tags/"+tag)
 	if err != nil {
 		return false, gitError(err, res)
 	}
@@ -60,7 +67,10 @@ func (g *Git) RemoteTagExists(ctx context.Context, dir, tag string) (bool, error
 
 // Fetch updates the local refs named by refspec from origin.
 func (g *Git) Fetch(ctx context.Context, dir, refspec string) error {
-	res, err := g.run(ctx, dir, "fetch", "--quiet", "origin", refspec)
+	if err := validateRef("refspec", refspec); err != nil {
+		return err
+	}
+	res, err := g.run(ctx, dir, "fetch", "--quiet", "--", "origin", refspec)
 	if err != nil {
 		return gitError(err, res)
 	}
@@ -70,7 +80,13 @@ func (g *Git) Fetch(ctx context.Context, dir, refspec string) error {
 // IsAncestor runs `git merge-base --is-ancestor`. Exit 1 means not an ancestor;
 // any other failure is an error.
 func (g *Git) IsAncestor(ctx context.Context, dir, ancestor, descendant string) (bool, error) {
-	res, err := g.run(ctx, dir, "merge-base", "--is-ancestor", ancestor, descendant)
+	if err := validateRef("ancestor", ancestor); err != nil {
+		return false, err
+	}
+	if err := validateRef("descendant", descendant); err != nil {
+		return false, err
+	}
+	res, err := g.run(ctx, dir, "merge-base", "--is-ancestor", "--", ancestor, descendant)
 	if err == nil {
 		return true, nil
 	}
@@ -78,6 +94,13 @@ func (g *Git) IsAncestor(ctx context.Context, dir, ancestor, descendant string) 
 		return false, nil
 	}
 	return false, gitError(err, res)
+}
+
+func validateRef(kind, val string) error {
+	if val == "" || strings.HasPrefix(val, "-") {
+		return clierr.Usage(fmt.Sprintf("invalid %s %q: must not be empty or start with '-'", kind, val))
+	}
+	return nil
 }
 
 // gitError keeps the runner's clierr code and prefers git's own stderr text.

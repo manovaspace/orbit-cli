@@ -19,11 +19,9 @@ var serverOnlyPaths = []string{
 	"dev caddy",
 	"dev logs",
 	"dev portal",
-	"staff",
 	"invite",
 	"admin",
 	"migrate",
-	"ci runner",
 }
 
 // commandSegments returns the names from the first subcommand below the root

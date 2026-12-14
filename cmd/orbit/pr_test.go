@@ -44,8 +44,8 @@ func setupPRFake(t *testing.T) *runnertest.Fake {
 func expectGitAnswers(fake *runnertest.Fake) {
 	fake.On("git -C /repo config --get remote.origin.url", runner.Result{Stdout: "git@github.com:manovaspace/orbit-test.git\n"}, nil)
 	fake.On("git -C /repo rev-parse --abbrev-ref HEAD", runner.Result{Stdout: "feat/x\n"}, nil)
-	fake.On("git -C /repo log -1 --pretty=%s feat/x", runner.Result{Stdout: "feat: thing\n"}, nil)
-	fake.On("git -C /repo log -1 --pretty=%b feat/x", runner.Result{Stdout: "body\n"}, nil)
+	fake.On("git -C /repo log -1 --pretty=%s --end-of-options feat/x --", runner.Result{Stdout: "feat: thing\n"}, nil)
+	fake.On("git -C /repo log -1 --pretty=%b --end-of-options feat/x --", runner.Result{Stdout: "body\n"}, nil)
 }
 
 func runPRCmd(t *testing.T, args ...string) (string, error) {
@@ -119,7 +119,7 @@ func TestPRHelp(t *testing.T) {
 func TestPRCreateJSON(t *testing.T) {
 	fake := setupPRFake(t)
 	expectGitAnswers(fake)
-	fake.On("git -C /repo push -u origin feat/x", runner.Result{}, nil)
+	fake.On("git -C /repo push -u -- origin feat/x", runner.Result{}, nil)
 	fake.On("gh pr create", runner.Result{Stdout: "https://github.com/manovaspace/orbit-test/pull/7\n"}, nil)
 
 	out, err := runPRCmd(t, "pr", "create", "--dir", "/repo", "--json")
@@ -538,10 +538,10 @@ func TestPRDeliverJSON(t *testing.T) {
 	fake := setupPRFake(t)
 	expectGitAnswers(fake)
 	fake.On("git -C /repo status --porcelain", runner.Result{}, nil)
-	fake.On("git -C /repo push -u origin feat/x", runner.Result{}, nil)
-	fake.On("git -C /repo checkout main", runner.Result{}, nil)
+	fake.On("git -C /repo push -u -- origin feat/x", runner.Result{}, nil)
+	fake.On("git -C /repo checkout --end-of-options main", runner.Result{}, nil)
 	fake.On("git -C /repo pull --ff-only", runner.Result{}, nil)
-	fake.On("git -C /repo branch -d feat/x", runner.Result{}, nil)
+	fake.On("git -C /repo branch -d -- feat/x", runner.Result{}, nil)
 	fake.On("gh pr create", runner.Result{Stdout: "https://github.com/manovaspace/orbit-test/pull/7\n"}, nil)
 	fake.On("gh pr view", runner.Result{Stdout: `{"headRefName":"feat/x"}`}, nil)
 	fake.On("gh api repos/manovaspace/orbit-test/contents/.github/workflows/secret-scan.yml", runner.Result{Stderr: "gh: Not Found (HTTP 404)\n"}, errors.New("exit status 1"))
