@@ -723,10 +723,10 @@ func TestScenariosIntegration(t *testing.T) {
 			t.Errorf("ADM-06 secret rotation failed: %v\nOutput: %s", err, rotateOut)
 		}
 
-		// ADM-07: TOTP reset
+		// ADM-07: TOTP reset (retired per ADR-069)
 		totpOut, err := executeOrbit("admin", "totp", "reset", "user@manova.space", "--json")
-		if err != nil || !strings.Contains(totpOut, "totp_reset") {
-			t.Errorf("ADM-07 totp reset failed: %v\nOutput: %s", err, totpOut)
+		if err == nil || !strings.Contains(totpOut, `"code":"usage"`) || !strings.Contains(totpOut, "retired") {
+			t.Errorf("ADM-07 totp reset expected retired usage error, got err=%v out=%s", err, totpOut)
 		}
 
 		_ = tmpDir

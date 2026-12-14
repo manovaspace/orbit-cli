@@ -31,6 +31,7 @@ func (v *fakeVault) FilePath() string                   { return v.path }
 type fakeServer struct {
 	initErr     error
 	verifyErr   error
+	grantErr    error
 	status      string
 	initCalls   int
 	verifyCalls int
@@ -50,6 +51,9 @@ func (s *fakeServer) VerifyChallenge(context.Context, string, string) (domain.Ve
 
 func (s *fakeServer) CreateGrant(context.Context, string, string, string, string, time.Duration) (domain.GrantRegistration, error) {
 	s.grantCalls++
+	if s.grantErr != nil {
+		return domain.GrantRegistration{}, s.grantErr
+	}
 	return domain.GrantRegistration{ExpiresAt: s.expiresAt}, nil
 }
 
@@ -322,15 +326,43 @@ func TestGrantInvalidCodeIsUsage(t *testing.T) {
 	}
 }
 
-func TestResetTOTPRequiresVerifiedOwner(t *testing.T) {
+func TestGrantServerErrorFails(t *testing.T) {
+	svc, out, errOut := newService(verifiedVault())
+	svc.Server = &fakeServer{grantErr: clierr.Network("connection refused")}
+	telegram := &fakeTelegram{}
+	svc.Telegram = telegram
+
+	_, err := svc.Grant(context.Background(), GrantInput{
+		Email:    "sara@manova.space",
+		Telegram: true,
+		Quiet:    true,
+	})
+	if err == nil {
+		t.Fatal("expected error when server CreateGrant fails, got nil")
+	}
+	if got := clierr.Code(err); got != clierr.CodeNetwork {
+		t.Errorf("code = %q, want network", got)
+	}
+	if telegram.sent != 0 {
+		t.Errorf("expected no telegram dispatch on server error, got %d", telegram.sent)
+	}
+	if out.Len() != 0 || errOut.Len() != 0 {
+		t.Errorf("expected no output on error, got out=%q errOut=%q", out.String(), errOut.String())
+	}
+}
+
+func TestResetTOTPRetiredIsUsage(t *testing.T) {
 	svc, _, _ := newService(verifiedVault())
 
-	res, err := svc.ResetTOTP(context.Background(), ResetTOTPInput{Email: "user@manova.space"})
-	if err != nil {
-		t.Fatalf("ResetTOTP: %v", err)
+	_, err := svc.ResetTOTP(context.Background(), ResetTOTPInput{Email: "user@manova.space"})
+	if err == nil {
+		t.Fatal("expected error for retired ResetTOTP")
 	}
-	if res.RecoveryCode == "" || res.ExpiresIn != "15m" {
-		t.Errorf("unexpected result: %+v", res)
+	if got := clierr.Code(err); got != clierr.CodeUsage {
+		t.Errorf("code = %q, want usage", got)
+	}
+	if !strings.Contains(err.Error(), "retired") {
+		t.Errorf("error %q should mention retired", err.Error())
 	}
 }
 

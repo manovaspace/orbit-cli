@@ -17,12 +17,7 @@ import (
 	"time"
 
 	"charm.land/lipgloss/v2"
-	"github.com/manovaspace/orbit-cli/pkg/config/application"
-	"github.com/manovaspace/orbit-cli/pkg/config/infrastructure/osfile"
 	invitesmtp "github.com/manovaspace/orbit-cli/pkg/invite/infrastructure/smtp"
-	"github.com/manovaspace/orbit-cli/pkg/onboard/domain"
-	"github.com/manovaspace/orbit-cli/pkg/onboard/infrastructure/devprovisioner"
-	"github.com/manovaspace/orbit-cli/pkg/onboard/infrastructure/disabledprovisioner"
 	"github.com/manovaspace/orbit-cli/pkg/onboard/infrastructure/server"
 	"github.com/manovaspace/orbit-cli/pkg/onboard/infrastructure/sqlite"
 	ownerdomain "github.com/manovaspace/orbit-cli/pkg/owner/domain"
@@ -100,8 +95,11 @@ type serverOptions struct {
 	ownerStorePath          string
 	configPath              string
 	disablePublicChallenges bool
+	allowedAdminEmails      []string
+	serverHost              string
 	dbPath                  string
 	trustedProxies          []string
+	trustCloudflare         bool
 	dev                     bool
 }
 
@@ -171,11 +169,14 @@ and serves the canonical developer onboarding script.`,
 	cmd.Flags().StringVar(&opts.ownerStorePath, "owner-store", "", "Custom path to owner storage vault file")
 	cmd.Flags().StringVar(&opts.configPath, "config", "", "Custom path to configuration file")
 	cmd.Flags().BoolVar(&opts.disablePublicChallenges, "disable-public-challenges", false, "Disable unauthenticated public challenge emails; require owner-issued 8-digit admin grants")
+	cmd.Flags().StringSliceVar(&opts.allowedAdminEmails, "allowed-admin-emails", nil, "Comma-separated or repeatable list of email addresses allowed to request admin challenges (default: $ORBIT_ALLOWED_ADMIN_EMAILS)")
+	cmd.Flags().StringVar(&opts.serverHost, "server-host", "", "Canonical host for challenge emails (default: $ORBIT_SERVER_HOST)")
 	cmd.Flags().StringVar(&opts.dbPath, "db", "", "Custom path to SQLite database (default: $ORBIT_DB_PATH or ~/.config/orbit/orbit.db)")
 	cmd.Flags().StringVar(&opts.dbPath, "db-path", "", "Alias for --db")
 	_ = cmd.Flags().MarkHidden("db-path")
 	cmd.Flags().StringSliceVar(&opts.trustedProxies, "trusted-proxies", nil, "List of trusted reverse proxy CIDRs or IP addresses")
-	cmd.Flags().BoolVar(&opts.dev, "dev", false, "Enable development defaults (in-memory dev provisioner, fallback signing secret). INSECURE; also enabled by $ORBIT_SERVER_DEV=1. The --dev flag overrides the env var")
+	cmd.Flags().BoolVar(&opts.trustCloudflare, "trust-cloudflare", false, "Trust CF-Connecting-IP header from trusted proxies (default: false; also $ORBIT_TRUST_CLOUDFLARE=1)")
+	cmd.Flags().BoolVar(&opts.dev, "dev", false, "Enable development defaults (fallback signing secret, request Host fallback). INSECURE; also enabled by $ORBIT_SERVER_DEV=1. The --dev flag overrides the env var")
 
 	// Version subcommand for parity
 	versionCmd := &cobra.Command{
@@ -262,28 +263,14 @@ func resolveDevMode(flagSet, flagValue bool, envValue string) bool {
 	return err == nil && on
 }
 
-// selectProvisioner returns the in-memory dev provisioner only in dev mode.
-// Production mode gets a provisioner that refuses every request.
-func selectProvisioner(dev bool) domain.Provisioner {
-	if dev {
-		return devprovisioner.NewDevProvisioner()
-	}
-	return disabledprovisioner.New()
-}
-
 func runServer(cmd *cobra.Command, opts *serverOptions) error {
 	out := cmd.OutOrStdout()
 
 	// 0. Resolve run mode. Production unless --dev or $ORBIT_SERVER_DEV is set.
 	dev := resolveDevMode(cmd.Flags().Changed("dev"), opts.dev, os.Getenv(DevModeEnv))
 	if dev {
-		slog.Warn("orbit-server running in DEV mode: in-memory provisioner and fallback signing secret are enabled (INSECURE)")
+		slog.Warn("orbit-server running in DEV mode: fallback signing secret and request Host fallback are enabled (INSECURE)")
 	}
-
-	// 1. Resolve workstation configuration from file
-	_, _ = (&application.Service{Store: osfile.New(), Env: osfile.NewEnv()}).Resolve(application.ResolveOptions{
-		ConfigPath: opts.configPath,
-	})
 
 	// 2. Resolve SMTP parameters independently (CLI Flags -> Env Vars -> Defaults)
 	smtpCfg := resolveSMTPConfig(opts)
@@ -316,7 +303,7 @@ func runServer(cmd *cobra.Command, opts *serverOptions) error {
 	challengeMgr := ownerdomain.NewPersistentChallengeManager(db.Challenges())
 	grantMgr := ownerdomain.NewPersistentGrantManager(db.Grants())
 
-	// 7. Resolve trusted proxies
+	// 7. Resolve trusted proxies, Cloudflare header trust, server host, and allowed admin emails
 	trustedProxies := opts.trustedProxies
 	if len(trustedProxies) == 0 {
 		if envProxies := os.Getenv("ORBIT_TRUSTED_PROXIES"); envProxies != "" {
@@ -328,17 +315,41 @@ func runServer(cmd *cobra.Command, opts *serverOptions) error {
 		}
 	}
 
+	trustCloudflare := resolveDevMode(cmd.Flags().Changed("trust-cloudflare"), opts.trustCloudflare, os.Getenv("ORBIT_TRUST_CLOUDFLARE"))
+
+	serverHost := strings.TrimSpace(opts.serverHost)
+	if serverHost == "" {
+		serverHost = strings.TrimSpace(os.Getenv("ORBIT_SERVER_HOST"))
+	}
+	if serverHost == "" && !dev {
+		slog.Warn("server-host is not configured; falling back to request Host header for challenge emails (set --server-host to prevent Host header spoofing)")
+	}
+
+	allowedAdminEmails := opts.allowedAdminEmails
+	if len(allowedAdminEmails) == 0 {
+		if envEmails := os.Getenv("ORBIT_ALLOWED_ADMIN_EMAILS"); envEmails != "" {
+			for _, e := range strings.Split(envEmails, ",") {
+				if trimmed := strings.TrimSpace(e); trimmed != "" {
+					allowedAdminEmails = append(allowedAdminEmails, trimmed)
+				}
+			}
+		}
+	}
+
 	// 8. Initialize Onboard Server
 	serverCfg := server.ServerConfig{
 		Addr:                    opts.addr,
 		Secret:                  []byte(secret),
-		Provisioner:             selectProvisioner(dev),
 		Store:                   db,
 		RateLimitStore:          db.RateLimits(),
 		ChallengeManager:        challengeMgr,
 		GrantManager:            grantMgr,
 		Mailer:                  mailer,
 		DisablePublicChallenges: opts.disablePublicChallenges,
+		AllowedAdminEmails:      allowedAdminEmails,
+		ServerHost:              serverHost,
+		TrustCloudflare:         trustCloudflare,
+		Dev:                     dev,
 		TrustedProxies:          trustedProxies,
 		Logger:                  slog.Default(),
 	}
@@ -367,7 +378,7 @@ func runServer(cmd *cobra.Command, opts *serverOptions) error {
 	if dev {
 		fmt.Fprintf(out, "  %s  Mode: %s\n", iconOK, infoStyle.Render("DEV (INSECURE development defaults)"))
 	} else {
-		fmt.Fprintf(out, "  %s  Mode: %s\n", iconOK, boldStyle.Render("production (provisioning disabled)"))
+		fmt.Fprintf(out, "  %s  Mode: %s\n", iconOK, boldStyle.Render("production"))
 	}
 	fmt.Fprintf(out, "  %s  SQLite database: %s\n", iconOK, subtleStyle.Render(dbPath))
 	fmt.Fprintf(out, "  %s  Mail gateway: %s\n", iconOK, subtleStyle.Render(smtpCfg.Host+":"+smtpCfg.Port))

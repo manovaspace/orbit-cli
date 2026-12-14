@@ -627,43 +627,6 @@
         <p class="lede" id="hero-lede">Workstation CLI for onboarding, multi-repo sync, and the local dev stack. Installs the <code>orbit</code> binary and launches guided workstation setup.</p>
       </section>
 
-      <!-- Conditional 2FA / TOTP Section -->
-      <section class="totp-card" id="totp-section" style="display: none;" aria-labelledby="totp-heading">
-        <div class="totp-header">
-          <div class="totp-icon-title">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="totp-icon" aria-hidden="true">
-              <rect width="18" height="11" x="3" y="11" rx="2" ry="2"/>
-              <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-            </svg>
-            <h2 id="totp-heading">Two-Factor Authentication (2FA)</h2>
-          </div>
-          <span class="totp-badge">Single Sign-On</span>
-        </div>
-        <p class="totp-desc">Scan with 1Password, Google Authenticator, or your authenticator app for Single Sign-On 2FA.</p>
-        <div class="totp-body">
-          <div class="qr-container" id="totp-qr-container" aria-label="2FA QR Code"></div>
-          <div class="totp-details">
-            <div class="totp-field">
-              <span class="totp-label">Manual Entry Secret</span>
-              <div class="secret-box">
-                <code id="totp-secret-val" class="secret-text">--------</code>
-                <button type="button" class="copy-btn copy-btn-sm" id="copy-secret-btn" data-copy="" aria-label="Copy 2FA Secret Key">Copy Secret</button>
-              </div>
-            </div>
-            <div class="totp-meta" id="totp-meta">
-              <div class="meta-item" id="totp-account-item" style="display: none;">
-                <span class="meta-label">Account:</span>
-                <span class="meta-val" id="totp-account-val"></span>
-              </div>
-              <div class="meta-item" id="totp-issuer-item" style="display: none;">
-                <span class="meta-label">Issuer:</span>
-                <span class="meta-val" id="totp-issuer-val"></span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </section>
-
       <section class="install" aria-labelledby="install-label">
         <div class="term">
           <div class="term-bar">
@@ -726,7 +689,7 @@
     </main>
 
     <footer>
-      <span>MIT © <a href="https://manova.space">Manova Space</a></span>
+      <span>MIT © <a href="https://manova.space" rel="noopener noreferrer">Manova Space</a></span>
       <a href="https://github.com/manovaspace/orbit-cli" target="_blank" rel="noopener">Source ↗</a>
     </footer>
   </div>
@@ -1387,57 +1350,6 @@
               badgeEl.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span>${escapeHtml(expInfo.text)}</span>`;
             }
             badgeEl.style.display = "inline-flex";
-          }
-
-          // 2FA / TOTP Section
-          const otpauth = (payload.metadata && payload.metadata.otpauth) || payload.otpauth || params.get("otpauth");
-          if (otpauth) {
-            const totpSection = document.getElementById("totp-section");
-            const qrContainer = document.getElementById("totp-qr-container");
-            const secretVal = document.getElementById("totp-secret-val");
-            const copySecretBtn = document.getElementById("copy-secret-btn");
-
-            if (totpSection && qrContainer) {
-              try {
-                const renderFn = (typeof window !== 'undefined' && window.renderQRCodeSVG) ||
-                                 (typeof globalThis !== 'undefined' && globalThis.renderQRCodeSVG) ||
-                                 (typeof renderQRCodeSVG === 'function' ? renderQRCodeSVG : null);
-                if (!renderFn) {
-                  throw new Error("QR Code rendering engine not found");
-                }
-                const svg = renderFn(otpauth, { level: 'M', margin: 3, fg: '#0e131c', bg: '#ffffff' });
-                qrContainer.innerHTML = svg;
-
-                const otpDetails = parseOTPAuth(otpauth);
-                if (secretVal && otpDetails.secret) {
-                  secretVal.textContent = otpDetails.secret;
-                }
-                if (copySecretBtn && otpDetails.secret) {
-                  copySecretBtn.setAttribute("data-copy", otpDetails.secret);
-                }
-
-                if (otpDetails.account) {
-                  const accItem = document.getElementById("totp-account-item");
-                  const accVal = document.getElementById("totp-account-val");
-                  if (accItem && accVal) {
-                    accVal.textContent = otpDetails.account;
-                    accItem.style.display = "flex";
-                  }
-                }
-                if (otpDetails.issuer) {
-                  const issItem = document.getElementById("totp-issuer-item");
-                  const issVal = document.getElementById("totp-issuer-val");
-                  if (issItem && issVal) {
-                    issVal.textContent = otpDetails.issuer;
-                    issItem.style.display = "flex";
-                  }
-                }
-
-                totpSection.style.display = "block";
-              } catch (e) {
-                console.error("Failed to render 2FA TOTP QR code:", e);
-              }
-            }
           }
         }
       }

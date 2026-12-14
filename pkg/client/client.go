@@ -3,8 +3,6 @@ package client
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -222,55 +220,6 @@ func (c *Client) CreateAdminGrant(ctx context.Context, email, role, code, master
 		return nil, err
 	}
 	return &respBody, nil
-}
-
-// AdminStatus retrieves platform ownership verification status, vault integrity, and mail configuration.
-func (c *Client) AdminStatus(ctx context.Context) (*AdminStatusResponse, error) {
-	var respBody AdminStatusResponse
-	if err := c.doRequest(ctx, http.MethodGet, "/api/v1/admin/status", nil, &respBody, nil); err != nil {
-		return nil, err
-	}
-	return &respBody, nil
-}
-
-// RotateSecret requests rotation of the platform root master signing secret.
-func (c *Client) RotateSecret(ctx context.Context) (*RotateSecretResponse, error) {
-	var respBody RotateSecretResponse
-	if err := c.doRequest(ctx, http.MethodPost, "/api/v1/admin/rotate-secret", nil, &respBody, nil); err != nil {
-		return nil, err
-	}
-	return &respBody, nil
-}
-
-// ClaimToken submits an onboarding claim request to provision credentials and workspaces.
-func (c *Client) ClaimToken(ctx context.Context, req ClaimRequest) (*ClaimResponse, error) {
-	if strings.TrimSpace(req.InviteToken) == "" {
-		return nil, errors.New("invite token cannot be empty")
-	}
-
-	headers := make(map[string]string)
-	idempKey := computeIdempotencyKey(req.InviteToken, req.MachineFingerprint)
-	if idempKey != "" {
-		headers["Idempotency-Key"] = idempKey
-	}
-
-	var respBody ClaimResponse
-	if err := c.doRequest(ctx, http.MethodPost, "/api/v1/onboard/claim", req, &respBody, headers); err != nil {
-		return nil, err
-	}
-	return &respBody, nil
-}
-
-// Rollback requests a rollback of provisioned resources for the given UID.
-func (c *Client) Rollback(ctx context.Context, uid string) error {
-	cleanUID := strings.TrimSpace(uid)
-	if cleanUID == "" {
-		return errors.New("uid cannot be empty")
-	}
-
-	reqBody := RollbackRequest{UID: cleanUID}
-	var respBody RollbackResponse
-	return c.doRequest(ctx, http.MethodPost, "/api/v1/onboard/rollback", reqBody, &respBody, nil)
 }
 
 // Health checks the health and readiness of the remote server.
@@ -513,12 +462,4 @@ func decodeAPIError(statusCode int, body []byte) error {
 		StatusCode: statusCode,
 		Message:    trimmed,
 	}
-}
-
-func computeIdempotencyKey(token, fingerprint string) string {
-	if token == "" && fingerprint == "" {
-		return ""
-	}
-	sum := sha256.Sum256([]byte(token + ":" + fingerprint))
-	return hex.EncodeToString(sum[:])
 }

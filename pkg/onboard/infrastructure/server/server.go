@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	_ "embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,10 +18,8 @@ import (
 
 	"github.com/manovaspace/orbit-cli/pkg/client"
 	invitedomain "github.com/manovaspace/orbit-cli/pkg/invite/domain"
-	invitefilestore "github.com/manovaspace/orbit-cli/pkg/invite/infrastructure/filestore"
 	invitesmtp "github.com/manovaspace/orbit-cli/pkg/invite/infrastructure/smtp"
 	onboarddomain "github.com/manovaspace/orbit-cli/pkg/onboard/domain"
-	"github.com/manovaspace/orbit-cli/pkg/onboard/infrastructure/devprovisioner"
 	"github.com/manovaspace/orbit-cli/pkg/onboard/infrastructure/server/middleware"
 	"github.com/manovaspace/orbit-cli/pkg/onboard/infrastructure/server/ratelimit"
 	ownerdomain "github.com/manovaspace/orbit-cli/pkg/owner/domain"
@@ -38,8 +35,6 @@ var installLandingHTML []byte
 type ServerConfig struct {
 	Addr                    string
 	Secret                  []byte
-	Provisioner             onboarddomain.Provisioner
-	InviteStore             *invitefilestore.Store
 	Store                   onboarddomain.Store
 	RateLimitStore          onboarddomain.RateLimitStore
 	ChallengeManager        *ownerdomain.ChallengeManager
@@ -47,9 +42,11 @@ type ServerConfig struct {
 	Mailer                  invitesmtp.Mailer
 	DisablePublicChallenges bool          // When true, rejects unauthenticated /api/v1/admin/challenge requests
 	AllowedAdminEmails      []string      // When non-empty, restricts challenge requests to specific emails
+	ServerHost              string        // Canonical host for challenge emails (falls back to r.Host only in Dev or if unset with warning)
+	TrustCloudflare         bool          // When true, honor CF-Connecting-IP from TrustedProxies
+	Dev                     bool          // Development mode
 	RateLimit               int           // Maximum requests per window per IP (default 10)
 	RateInterval            time.Duration // Sliding window duration (default 1 minute)
-	IdempotencyTTL          time.Duration // Retention time for cached claims (default 24h)
 	DisableRateLimit        bool          // Disables rate limiting for tests
 	TrustedProxies          []string      // Trusted reverse proxy CIDRs or IP addresses
 	Limiter                 *ratelimit.Limiter
@@ -65,118 +62,16 @@ type ErrorResponse struct {
 	RetryAfterSeconds int    `json:"retry_after_seconds,omitempty"`
 }
 
-// cachedClaim represents a stored response for an idempotency key.
-type cachedClaim struct {
-	response  *onboarddomain.ClaimResponse
-	expiresAt time.Time
-}
-
-const defaultMaxIdempotencyEntries = 1024
-
-// idempotencyCache provides thread-safe, TTL-based bounded caching for claim replay responses.
-type idempotencyCache struct {
-	mu         sync.RWMutex
-	items      map[string]cachedClaim
-	maxEntries int
-}
-
-func newIdempotencyCache(maxEntries int) *idempotencyCache {
-	if maxEntries <= 0 {
-		maxEntries = defaultMaxIdempotencyEntries
-	}
-	return &idempotencyCache{
-		items:      make(map[string]cachedClaim),
-		maxEntries: maxEntries,
-	}
-}
-
-func (c *idempotencyCache) Get(key string) (*onboarddomain.ClaimResponse, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-
-	item, exists := c.items[key]
-	if !exists {
-		return nil, false
-	}
-	if !time.Now().UTC().Before(item.expiresAt) {
-		return nil, false
-	}
-
-	// Return a copy to ensure caller mutations do not alter cache
-	respCopy := *item.response
-	return &respCopy, true
-}
-
-func (c *idempotencyCache) Set(key string, resp *onboarddomain.ClaimResponse, ttl time.Duration) {
-	if resp == nil {
-		return
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	if ttl <= 0 {
-		ttl = 24 * time.Hour
-	}
-
-	now := time.Now().UTC()
-	for k, v := range c.items {
-		if !now.Before(v.expiresAt) {
-			delete(c.items, k)
-		}
-	}
-	if _, exists := c.items[key]; !exists {
-		for len(c.items) >= c.maxEntries {
-			var (
-				oldestKey string
-				oldestExp time.Time
-				first     = true
-			)
-			for k, v := range c.items {
-				if first || v.expiresAt.Before(oldestExp) {
-					oldestKey = k
-					oldestExp = v.expiresAt
-					first = false
-				}
-			}
-			if first {
-				break
-			}
-			delete(c.items, oldestKey)
-		}
-	}
-
-	respCopy := *resp
-	c.items[key] = cachedClaim{
-		response:  &respCopy,
-		expiresAt: now.Add(ttl),
-	}
-}
-
-func buildClaimCacheKey(claimID, machineFingerprint, clientIdempKey string) string {
-	h := sha256.New()
-	h.Write([]byte(claimID))
-	h.Write([]byte{0})
-	h.Write([]byte(machineFingerprint))
-	h.Write([]byte{0})
-	h.Write([]byte(clientIdempKey))
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-// Server is the HTTP edge service handling onboarding claims and health status.
+// Server is the HTTP edge service handling install script delivery, health status, and admin challenges.
 type Server struct {
 	config     ServerConfig
 	mux        *http.ServeMux
 	handler    http.Handler
-	idemCache  *idempotencyCache
 	limiter    *ratelimit.Limiter
 	httpServer *http.Server
 	mu         sync.Mutex
 
 	// Tier limit configurations:
-	claimIPLimit         int
-	claimIPWindow        time.Duration
-	claimKeyLimit        int
-	claimKeyWindow       time.Duration
 	challengeIPLimit     int
 	challengeIPWindow    time.Duration
 	challengeEmailLimit  int
@@ -192,17 +87,11 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if len(cfg.Secret) == 0 {
 		return nil, errors.New("signing secret cannot be empty")
 	}
-	if cfg.Provisioner == nil {
-		cfg.Provisioner = devprovisioner.NewDevProvisioner()
-	}
 	if cfg.RateLimit <= 0 {
 		cfg.RateLimit = 10
 	}
 	if cfg.RateInterval <= 0 {
 		cfg.RateInterval = time.Minute
-	}
-	if cfg.IdempotencyTTL <= 0 {
-		cfg.IdempotencyTTL = 24 * time.Hour
 	}
 	if cfg.ReadTimeout <= 0 {
 		cfg.ReadTimeout = 10 * time.Second
@@ -228,15 +117,14 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	lim := cfg.Limiter
 	if lim == nil {
 		lim = ratelimit.NewLimiter(rateStore, ratelimit.LimiterOptions{
-			TrustedProxies: cfg.TrustedProxies,
-			DefaultLimit:   cfg.RateLimit,
-			DefaultWindow:  cfg.RateInterval,
+			TrustedProxies:          cfg.TrustedProxies,
+			DisableCloudflareHeader: !cfg.TrustCloudflare,
+			DefaultLimit:            cfg.RateLimit,
+			DefaultWindow:           cfg.RateInterval,
 		})
 	}
 
 	// Sensible default tier limits
-	claimIPLimit := 10
-	claimIPWindow := time.Minute
 	challengeIPLimit := 5
 	challengeIPWindow := 5 * time.Minute
 	verifyIPLimit := 10
@@ -245,13 +133,11 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	healthIPWindow := time.Minute
 
 	if cfg.RateLimit > 0 && cfg.RateLimit != 10 {
-		claimIPLimit = cfg.RateLimit
 		challengeIPLimit = cfg.RateLimit
 		verifyIPLimit = cfg.RateLimit
 		healthIPLimit = cfg.RateLimit
 	}
 	if cfg.RateInterval > 0 && cfg.RateInterval != time.Minute {
-		claimIPWindow = cfg.RateInterval
 		challengeIPWindow = cfg.RateInterval
 		verifyIPWindow = cfg.RateInterval
 		healthIPWindow = cfg.RateInterval
@@ -260,12 +146,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	s := &Server{
 		config:               cfg,
 		mux:                  http.NewServeMux(),
-		idemCache:            newIdempotencyCache(defaultMaxIdempotencyEntries),
 		limiter:              lim,
-		claimIPLimit:         claimIPLimit,
-		claimIPWindow:        claimIPWindow,
-		claimKeyLimit:        5,
-		claimKeyWindow:       10 * time.Minute,
 		challengeIPLimit:     challengeIPLimit,
 		challengeIPWindow:    challengeIPWindow,
 		challengeEmailLimit:  3,
@@ -287,9 +168,9 @@ func (s *Server) wrapMiddleware() {
 		logger = slog.Default()
 	}
 
-	// Chain: Recovery(logger) -> RequestID -> TraceContext -> Logging(logger) -> mux
+	// Chain: Recovery(logger) -> RequestID -> TraceContext -> LoggingWithProxies(logger, trustedProxies) -> mux
 	var h http.Handler = s.mux
-	h = middleware.Logging(logger)(h)
+	h = middleware.LoggingWithProxies(logger, s.config.TrustedProxies)(h)
 	h = middleware.TraceContext(h)
 	h = middleware.RequestID(h)
 	h = middleware.Recovery(logger)(h)
@@ -304,7 +185,6 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /install.sh", s.handleInstallScript)
 	s.mux.HandleFunc("GET /health", s.handleHealth)
 	s.mux.HandleFunc("GET /healthz", s.handleHealth)
-	s.mux.HandleFunc("POST /api/v1/onboard/claim", s.handleClaim)
 	s.mux.HandleFunc("POST /api/v1/admin/challenge", s.handleAdminChallenge)
 	s.mux.HandleFunc("POST /api/v1/admin/verify", s.handleAdminVerify)
 	s.mux.HandleFunc("POST /api/v1/admin/grants", s.handleAdminGrantCreate)
@@ -354,163 +234,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	ctx := r.Context()
-	err := s.config.Provisioner.Health(ctx)
-
-	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{
-			"status": "degraded",
-			"error":  err.Error(),
-			"code":   http.StatusServiceUnavailable,
-		})
-		return
-	}
-
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"status":      "ok",
-		"provisioner": "healthy",
-		"timestamp":   time.Now().UTC().Format(time.RFC3339),
+		"status":    "ok",
+		"timestamp": time.Now().UTC().Format(time.RFC3339),
 	})
-}
-
-func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
-	// 1. IP Rate Limiting
-	if !s.config.DisableRateLimit && s.limiter != nil {
-		allowed, retryAfter, _ := s.limiter.AllowIP(r.Context(), r, "/api/v1/onboard/claim", s.claimIPLimit, s.claimIPWindow)
-		if !allowed {
-			retrySec := int(retryAfter.Seconds()) + 1
-			w.Header().Set("Retry-After", strconv.Itoa(retrySec))
-			writeJSONError(w, http.StatusTooManyRequests, "rate limit exceeded, please try again later", retrySec)
-			return
-		}
-	}
-
-	// 2. Request body parsing
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20) // 1MB limit
-	var req onboarddomain.ClaimRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("malformed request JSON: %v", err), 0)
-		return
-	}
-
-	// 3. Token / Key Rate Limiting
-	if !s.config.DisableRateLimit && s.limiter != nil && req.InviteToken != "" {
-		allowed, retryAfter, _ := s.limiter.AllowKey(r.Context(), req.InviteToken, "/api/v1/onboard/claim/token", s.claimKeyLimit, s.claimKeyWindow)
-		if !allowed {
-			retrySec := int(retryAfter.Seconds()) + 1
-			w.Header().Set("Retry-After", strconv.Itoa(retrySec))
-			writeJSONError(w, http.StatusTooManyRequests, "rate limit exceeded for token, please try again later", retrySec)
-			return
-		}
-	}
-
-	// 4. Token validation (must happen before any idempotency cache lookup)
-	if req.InviteToken == "" {
-		writeJSONError(w, http.StatusBadRequest, "missing invite_token", 0)
-		return
-	}
-
-	claims, err := invitedomain.ValidateToken(req.InviteToken, s.config.Secret)
-	if err != nil {
-		if errors.Is(err, invitedomain.ErrTokenExpired) {
-			writeJSONError(w, http.StatusUnauthorized, "invite token has expired", 0)
-			return
-		}
-		if errors.Is(err, invitedomain.ErrInvalidSignature) {
-			writeJSONError(w, http.StatusUnauthorized, "invalid token signature", 0)
-			return
-		}
-		if errors.Is(err, invitedomain.ErrMalformedToken) {
-			writeJSONError(w, http.StatusBadRequest, "malformed invite token", 0)
-			return
-		}
-		writeJSONError(w, http.StatusUnauthorized, err.Error(), 0)
-		return
-	}
-
-	// 5. Revocation check via Store (fail closed on unexpected store errors).
-	// Note: orbit-server exposes no invite-create endpoint; workstation-signed
-	// invites are absent from the server DB, so ErrInviteNotFound is allowed.
-	if s.config.Store != nil {
-		rec, err := s.config.Store.Invites().GetInvite(r.Context(), claims.ID)
-		if err != nil {
-			if !errors.Is(err, invitedomain.ErrInviteNotFound) {
-				writeJSONError(w, http.StatusServiceUnavailable, "unable to verify invitation status", 0)
-				return
-			}
-		} else if rec == nil {
-			writeJSONError(w, http.StatusServiceUnavailable, "unable to verify invitation status", 0)
-			return
-		} else if rec.Revoked {
-			writeJSONError(w, http.StatusForbidden, "invitation token has been revoked", 0)
-			return
-		}
-	} else if s.config.InviteStore != nil {
-		rec, err := s.config.InviteStore.GetInvite(claims.ID)
-		if err != nil {
-			if !errors.Is(err, invitedomain.ErrInviteNotFound) {
-				writeJSONError(w, http.StatusServiceUnavailable, "unable to verify invitation status", 0)
-				return
-			}
-		} else if rec == nil {
-			writeJSONError(w, http.StatusServiceUnavailable, "unable to verify invitation status", 0)
-			return
-		} else if rec.Revoked {
-			writeJSONError(w, http.StatusForbidden, "invitation token has been revoked", 0)
-			return
-		}
-	}
-
-	// 6. Idempotency Key Determination & Cache Lookup (bound to verified claims.ID + fingerprint)
-	idempKey := r.Header.Get("Idempotency-Key")
-	if idempKey == "" {
-		idempKey = r.Header.Get("X-Idempotency-Key")
-	}
-	if idempKey == "" {
-		idempKey = invitedomain.ComputeIdempotencyKey(req.InviteToken, req.MachineFingerprint)
-	}
-	cacheKey := buildClaimCacheKey(claims.ID, req.MachineFingerprint, idempKey)
-
-	if cached, ok := s.idemCache.Get(cacheKey); ok {
-		cached.IdempotentReplay = true
-		w.Header().Set("Idempotent-Replay", "true")
-		writeJSON(w, http.StatusOK, cached)
-		return
-	}
-
-	// 7. Enrich request with validated claims data
-	req.Email = claims.Email
-	if req.DisplayName == "" {
-		req.DisplayName = claims.DisplayName
-	}
-	req.Scope = claims.Scope
-	if req.Metadata == nil {
-		req.Metadata = claims.Metadata
-	}
-	if req.DesiredUID == "" {
-		req.DesiredUID = strings.Split(claims.Email, "@")[0]
-	}
-
-	// 8. Invoke Provisioner
-	resp, err := s.config.Provisioner.Provision(r.Context(), req)
-	if err != nil {
-		if errors.Is(err, onboarddomain.ErrUserAlreadyExists) {
-			writeJSONError(w, http.StatusConflict, err.Error(), 0)
-			return
-		}
-		if errors.Is(err, onboarddomain.ErrInvalidRequest) {
-			writeJSONError(w, http.StatusBadRequest, err.Error(), 0)
-			return
-		}
-		writeJSONError(w, http.StatusInternalServerError, err.Error(), 0)
-		return
-	}
-
-	// 9. Cache response for idempotency replay
-	resp.IdempotentReplay = false
-	s.idemCache.Set(cacheKey, resp, s.config.IdempotencyTTL)
-
-	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleAdminChallenge(w http.ResponseWriter, r *http.Request) {
@@ -593,11 +320,23 @@ func (s *Server) handleAdminChallenge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	serverHost := strings.TrimSpace(s.config.ServerHost)
+	if serverHost == "" {
+		if !s.config.Dev {
+			logger := s.config.Logger
+			if logger == nil {
+				logger = slog.Default()
+			}
+			logger.Warn("server-host is not configured; falling back to request Host header for challenge email")
+		}
+		serverHost = r.Host
+	}
+
 	emailData := invitedomain.OwnerChallengeEmailData{
 		OwnerEmail:  normEmail,
 		OTPCode:     otp,
 		ExpiresIn:   "10 minutes",
-		ServerHost:  r.Host,
+		ServerHost:  serverHost,
 		GeneratedAt: time.Now().UTC(),
 	}
 
