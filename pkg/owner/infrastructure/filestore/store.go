@@ -122,14 +122,13 @@ func atomicWriteOwnerFile(path string, data []byte, perm os.FileMode) error {
 }
 
 // LoadOwner reads and parses the OwnerRecord from disk.
-// Returns domain.ErrOwnerNotFound if the file does not exist or is empty.
+// Returns domain.ErrOwnerNotFound if the file does not exist or is empty,
+// and domain.ErrInsecurePermissions if group or other permissions are set.
 func (s *Store) LoadOwner() (*domain.OwnerRecord, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	if _, err := os.Stat(s.filePath); os.IsNotExist(err) {
-		return nil, domain.ErrOwnerNotFound
-	} else if err != nil {
+	if err := s.checkPermissionsLocked(); err != nil {
 		return nil, err
 	}
 
@@ -170,6 +169,10 @@ func (s *Store) CheckPermissions() error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	return s.checkPermissionsLocked()
+}
+
+func (s *Store) checkPermissionsLocked() error {
 	info, err := os.Stat(s.filePath)
 	if os.IsNotExist(err) {
 		return domain.ErrOwnerNotFound

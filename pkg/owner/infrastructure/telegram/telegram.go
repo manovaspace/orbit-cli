@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -84,8 +85,52 @@ func escapeHTML(s string) string {
 	return r.Replace(s)
 }
 
+const redactedTelegramURL = "https://api.telegram.org/bot[REDACTED]/sendMessage"
+
+func containsToken(s, token string) bool {
+	if token == "" {
+		return false
+	}
+	return strings.Contains(s, token) || strings.Contains(s, url.PathEscape(token))
+}
+
+func scrubToken(s, token string) string {
+	if token == "" {
+		return s
+	}
+	s = strings.ReplaceAll(s, token, "[REDACTED]")
+	s = strings.ReplaceAll(s, url.PathEscape(token), "[REDACTED]")
+	return s
+}
+
+func sanitizeTelegramError(token string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		inner := urlErr.Err
+		if inner != nil && containsToken(inner.Error(), token) {
+			inner = errors.New(scrubToken(inner.Error(), token))
+		}
+		return &url.Error{
+			Op:  urlErr.Op,
+			URL: redactedTelegramURL,
+			Err: inner,
+		}
+	}
+	if containsToken(err.Error(), token) {
+		return errors.New(scrubToken(err.Error(), token))
+	}
+	return err
+}
+
 // SendTelegramMessage sends a message to a Telegram chat / topic thread via HTTP API.
 func SendTelegramMessage(ctx context.Context, token string, chatID int64, threadID int, htmlText string) error {
+	return sendTelegramMessage(ctx, &http.Client{Timeout: 10 * time.Second}, token, chatID, threadID, htmlText)
+}
+
+func sendTelegramMessage(ctx context.Context, client *http.Client, token string, chatID int64, threadID int, htmlText string) error {
 	if strings.TrimSpace(token) == "" {
 		return errors.New("telegram bot token is empty")
 	}
@@ -93,7 +138,7 @@ func SendTelegramMessage(ctx context.Context, token string, chatID int64, thread
 		return errors.New("telegram chat ID is required")
 	}
 
-	url := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", token)
+	endpoint := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", token)
 	payload := map[string]interface{}{
 		"chat_id":    chatID,
 		"text":       htmlText,
@@ -108,16 +153,15 @@ func SendTelegramMessage(ctx context.Context, token string, chatID int64, thread
 		return fmt.Errorf("failed to marshal telegram payload: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("failed to create telegram request: %w", err)
+		return fmt.Errorf("failed to create telegram request: %w", sanitizeTelegramError(token, err))
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("failed to send telegram message: %w", err)
+		return fmt.Errorf("failed to send telegram message: %w", sanitizeTelegramError(token, err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 

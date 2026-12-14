@@ -18,7 +18,16 @@ type Store interface {
 
 // FileInfo is the subset of file metadata the use cases need.
 type FileInfo struct {
-	IsDir bool
+	IsDir     bool
+	IsSymlink bool
+}
+
+// TempFile is a unique staging file created alongside an asset destination.
+type TempFile interface {
+	io.WriteCloser
+	Name() string
+	Sync() error
+	Chmod(perm uint32) error
 }
 
 // FS is the repository filesystem the use cases read and write.
@@ -28,11 +37,16 @@ type FS interface {
 	MkdirAll(path string) error
 	Rename(oldPath, newPath string) error
 	Remove(path string) error
-	// Stat reports a missing path as exists=false with a nil error.
+	// Stat reports a missing path as exists=false with a nil error and must not
+	// follow symlinks.
 	Stat(path string) (info FileInfo, exists bool, err error)
 	Open(path string) (io.ReadCloser, error)
 	// HashFile returns the lowercase hex SHA-256 and the size of path.
 	HashFile(path string) (sum string, size int64, err error)
+	// CreateTemp creates a unique temporary file in dir matching pattern.
+	CreateTemp(dir, pattern string) (TempFile, error)
+	// EvalSymlinks resolves symlinks in an existing path.
+	EvalSymlinks(path string) (string, error)
 }
 
 // Service is the asset use-case layer.

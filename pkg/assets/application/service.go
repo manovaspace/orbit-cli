@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -101,8 +102,11 @@ func (s *Service) Status(_ context.Context, workspaceRoot string, relPaths []str
 
 // Add hashes, uploads and gitignores relPath, then records it in the manifest.
 func (s *Service) Add(ctx context.Context, repoRoot, relPath string) (AddResult, error) {
+	abs, err := s.resolveAssetPath(repoRoot, relPath)
+	if err != nil {
+		return AddResult{}, err
+	}
 	relPath = filepath.ToSlash(relPath)
-	abs := filepath.Join(repoRoot, filepath.FromSlash(relPath))
 	sum, size, err := s.FS.HashFile(abs)
 	if err != nil {
 		return AddResult{}, err
@@ -118,7 +122,9 @@ func (s *Service) Add(ctx context.Context, repoRoot, relPath string) (AddResult,
 			return AddResult{}, err
 		}
 		err = s.R2.Put(ctx, sum, f, size, contentType, relPath)
-		_ = f.Close()
+		if cerr := f.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
 		if err != nil {
 			return AddResult{}, err
 		}
@@ -202,10 +208,19 @@ func (s *Service) pullRepo(ctx context.Context, repoRoot string, opts PullOption
 }
 
 func (s *Service) pullOne(ctx context.Context, repoRoot string, obj domain.Object, force bool) error {
-	abs := filepath.Join(repoRoot, filepath.FromSlash(obj.Path))
+	abs, err := s.resolveAssetPath(repoRoot, obj.Path)
+	if err != nil {
+		return err
+	}
+	if !isValidSHA256(obj.SHA256) {
+		return fmt.Errorf("%s: invalid sha256 %q", obj.Path, obj.SHA256)
+	}
 	info, exists, err := s.FS.Stat(abs)
 	if err != nil {
 		return err
+	}
+	if exists && info.IsDir {
+		return fmt.Errorf("%s: destination is a directory", obj.Path)
 	}
 	if exists && !info.IsDir {
 		sum, _, err := s.FS.HashFile(abs)
@@ -224,25 +239,48 @@ func (s *Service) pullOne(ctx context.Context, repoRoot string, obj domain.Objec
 		return fmt.Errorf("%s: %w", obj.Path, err)
 	}
 	defer func() { _ = rc.Close() }()
-	data, err := io.ReadAll(rc)
+
+	dir := filepath.Dir(abs)
+	if err := s.FS.MkdirAll(dir); err != nil {
+		return err
+	}
+	tmp, err := s.FS.CreateTemp(dir, ".orbit-asset-*")
 	if err != nil {
 		return err
 	}
-	got := hex.EncodeToString(sha256Sum(data))
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = s.FS.Remove(tmpName)
+		}
+	}()
+
+	hasher := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(tmp, hasher), rc); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	got := hex.EncodeToString(hasher.Sum(nil))
 	if !strings.EqualFold(got, obj.SHA256) {
+		_ = tmp.Close()
 		return fmt.Errorf("%s: downloaded hash %s != %s", obj.Path, got, obj.SHA256)
 	}
-	if err := s.FS.MkdirAll(filepath.Dir(abs)); err != nil {
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
 		return err
 	}
-	tmp := abs + ".orbit-download"
-	if err := s.FS.WriteFile(tmp, data, 0o644); err != nil {
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
 		return err
 	}
-	if err := s.FS.Rename(tmp, abs); err != nil {
-		_ = s.FS.Remove(tmp)
+	if err := tmp.Close(); err != nil {
 		return err
 	}
+	if err := s.FS.Rename(tmpName, abs); err != nil {
+		return err
+	}
+	cleanup = false
 	return nil
 }
 
@@ -252,6 +290,13 @@ func (s *Service) pushRepo(ctx context.Context, repoRoot string) error {
 		return err
 	}
 	for _, obj := range m.Objects {
+		abs, err := s.resolveAssetPath(repoRoot, obj.Path)
+		if err != nil {
+			return fmt.Errorf("push %s: %w", obj.Path, err)
+		}
+		if !isValidSHA256(obj.SHA256) {
+			return fmt.Errorf("push %s: invalid sha256 %q", obj.Path, obj.SHA256)
+		}
 		ok, err := s.R2.Exists(ctx, obj.SHA256)
 		if err != nil {
 			return err
@@ -259,13 +304,21 @@ func (s *Service) pushRepo(ctx context.Context, repoRoot string) error {
 		if ok {
 			continue
 		}
-		abs := filepath.Join(repoRoot, filepath.FromSlash(obj.Path))
+		sum, size, err := s.FS.HashFile(abs)
+		if err != nil {
+			return fmt.Errorf("push %s: %w", obj.Path, err)
+		}
+		if !strings.EqualFold(sum, obj.SHA256) {
+			return fmt.Errorf("push %s: %w (got %s, want %s)", obj.Path, domain.ErrHashMismatch, sum, obj.SHA256)
+		}
 		f, err := s.FS.Open(abs)
 		if err != nil {
 			return fmt.Errorf("push %s: %w", obj.Path, err)
 		}
-		err = s.R2.Put(ctx, obj.SHA256, f, obj.Size, obj.ContentType, obj.Path)
-		_ = f.Close()
+		err = s.R2.Put(ctx, obj.SHA256, f, size, obj.ContentType, obj.Path)
+		if cerr := f.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
 		if err != nil {
 			return err
 		}
@@ -280,7 +333,11 @@ func (s *Service) statusRepo(repoRoot string) ([]domain.FileStatus, error) {
 	}
 	out := make([]domain.FileStatus, 0, len(m.Objects))
 	for _, obj := range m.Objects {
-		abs := filepath.Join(repoRoot, filepath.FromSlash(obj.Path))
+		abs, err := s.resolveAssetPath(repoRoot, obj.Path)
+		if err != nil {
+			out = append(out, domain.FileStatus{Path: obj.Path, State: domain.FileMismatch, Error: err.Error()})
+			continue
+		}
 		info, exists, err := s.FS.Stat(abs)
 		if err != nil {
 			out = append(out, domain.FileStatus{Path: obj.Path, State: domain.FileMismatch, Error: err.Error()})
@@ -355,7 +412,120 @@ func (s *Service) out() io.Writer {
 	return s.Out
 }
 
-func sha256Sum(b []byte) []byte {
-	h := sha256.Sum256(b)
-	return h[:]
+func (s *Service) resolveAssetPath(repoRoot, assetPath string) (string, error) {
+	if repoRoot == "" {
+		return "", fmt.Errorf("empty repository root")
+	}
+	if err := validateAssetRelPath(assetPath); err != nil {
+		return "", err
+	}
+	absRoot, err := filepath.Abs(repoRoot)
+	if err != nil {
+		return "", fmt.Errorf("resolve repository root %q: %w", repoRoot, err)
+	}
+	absTarget := filepath.Join(absRoot, filepath.FromSlash(assetPath))
+	rel, err := filepath.Rel(absRoot, absTarget)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("asset path %q escapes repository root", assetPath)
+	}
+
+	_, rootExists, err := s.FS.Stat(absRoot)
+	if err != nil {
+		return "", fmt.Errorf("stat repository root %q: %w", absRoot, err)
+	}
+	evalRoot := absRoot
+	deepestExisting := ""
+	if rootExists {
+		evalRoot, err = s.FS.EvalSymlinks(absRoot)
+		if err != nil {
+			return "", fmt.Errorf("resolve repository root %q: %w", absRoot, err)
+		}
+		deepestExisting = absRoot
+	}
+
+	cur := absRoot
+	for _, seg := range strings.Split(assetPath, "/") {
+		cur = filepath.Join(cur, seg)
+		info, exists, err := s.FS.Stat(cur)
+		if err != nil {
+			return "", fmt.Errorf("stat asset path %q: %w", assetPath, err)
+		}
+		if !exists {
+			continue
+		}
+		if info.IsSymlink {
+			return "", fmt.Errorf("asset path %q must not traverse symlink %q", assetPath, seg)
+		}
+		deepestExisting = cur
+	}
+
+	if rootExists && deepestExisting != "" {
+		evalExisting, err := s.FS.EvalSymlinks(deepestExisting)
+		if err != nil {
+			return "", fmt.Errorf("resolve asset path %q: %w", assetPath, err)
+		}
+		if !isWithinRoot(evalRoot, evalExisting) {
+			return "", fmt.Errorf("asset path %q escapes repository root via symlink", assetPath)
+		}
+		if deepestExisting == absTarget && evalExisting == evalRoot {
+			return "", fmt.Errorf("asset path %q resolves to repository root", assetPath)
+		}
+	}
+	return absTarget, nil
+}
+
+func validateAssetRelPath(assetPath string) error {
+	if assetPath == "" {
+		return fmt.Errorf("asset path must not be empty")
+	}
+	if strings.ContainsRune(assetPath, 0) {
+		return fmt.Errorf("asset path %q contains NUL byte", assetPath)
+	}
+	if strings.Contains(assetPath, `\`) {
+		return fmt.Errorf("asset path %q must not contain backslashes", assetPath)
+	}
+	if len(assetPath) >= 2 && isASCIIAlpha(assetPath[0]) && assetPath[1] == ':' {
+		return fmt.Errorf("asset path %q must not contain a drive prefix", assetPath)
+	}
+	if filepath.IsAbs(assetPath) || strings.HasPrefix(assetPath, "/") {
+		return fmt.Errorf("asset path %q must be relative", assetPath)
+	}
+	for _, seg := range strings.Split(assetPath, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return fmt.Errorf("asset path %q contains invalid segment %q", assetPath, seg)
+		}
+		if strings.EqualFold(seg, ".git") {
+			return fmt.Errorf("asset path %q must not access .git", assetPath)
+		}
+	}
+	if path.Clean(assetPath) != assetPath {
+		return fmt.Errorf("asset path %q must be clean", assetPath)
+	}
+	return nil
+}
+
+func isWithinRoot(root, target string) bool {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func isValidSHA256(sum string) bool {
+	if len(sum) != sha256.Size*2 {
+		return false
+	}
+	for i := range len(sum) {
+		c := sum[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return false
+		}
+	}
+	return true
 }

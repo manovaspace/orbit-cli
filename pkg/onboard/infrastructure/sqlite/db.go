@@ -31,13 +31,28 @@ func NewDB(path string) (*DB, error) {
 		return nil, fmt.Errorf("sqlite database path cannot be empty")
 	}
 
-	// Create directory hierarchy for file-based database paths if needed.
-	if path != ":memory:" && !strings.HasPrefix(path, "file:") {
+	// Create directory hierarchy and pre-create the file with owner-only permissions.
+	isMemory := path == ":memory:" || strings.Contains(path, "mode=memory")
+	isFileURI := strings.HasPrefix(path, "file:")
+	if !isMemory && !isFileURI {
 		dir := filepath.Dir(path)
 		if dir != "" && dir != "." {
-			if err := os.MkdirAll(dir, 0700); err != nil {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
 				return nil, fmt.Errorf("failed to create database directory %s: %w", dir, err)
 			}
+			if err := os.Chmod(dir, 0o700); err != nil {
+				return nil, fmt.Errorf("failed to set permissions on database directory %s: %w", dir, err)
+			}
+		}
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create database file %s: %w", path, err)
+		}
+		if err := f.Close(); err != nil {
+			return nil, fmt.Errorf("failed to close database file %s: %w", path, err)
+		}
+		if err := os.Chmod(path, 0o600); err != nil {
+			return nil, fmt.Errorf("failed to set permissions on database file %s: %w", path, err)
 		}
 	}
 
@@ -47,7 +62,7 @@ func NewDB(path string) (*DB, error) {
 	}
 
 	// In-memory databases must be limited to 1 connection to share schema and tables across queries.
-	if path == ":memory:" || strings.Contains(path, "mode=memory") {
+	if isMemory {
 		sqlDB.SetMaxOpenConns(1)
 	}
 
@@ -59,7 +74,7 @@ func NewDB(path string) (*DB, error) {
 		"PRAGMA busy_timeout = 5000;",
 		"PRAGMA foreign_keys = ON;",
 	}
-	if path != ":memory:" && !strings.Contains(path, "mode=memory") {
+	if !isMemory {
 		pragmas = append([]string{"PRAGMA journal_mode = WAL;"}, pragmas...)
 	}
 
@@ -76,10 +91,26 @@ func NewDB(path string) (*DB, error) {
 		return nil, fmt.Errorf("failed to run sqlite schema migrations: %w", err)
 	}
 
+	if !isMemory && !isFileURI {
+		if err := enforceDBFilePermissions(path); err != nil {
+			_ = sqlDB.Close()
+			return nil, err
+		}
+	}
+
 	return &DB{
 		db:   sqlDB,
 		path: path,
 	}, nil
+}
+
+func enforceDBFilePermissions(path string) error {
+	for _, candidate := range []string{path, path + "-wal", path + "-shm"} {
+		if err := os.Chmod(candidate, 0o600); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("failed to set permissions on database file %s: %w", candidate, err)
+		}
+	}
+	return nil
 }
 
 // NewTestDB creates an in-memory SQLite database initialized with schema migrations for testing.

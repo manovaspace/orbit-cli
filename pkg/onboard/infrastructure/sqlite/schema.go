@@ -58,6 +58,8 @@ CREATE TABLE IF NOT EXISTS admin_grants (
     created_by TEXT NOT NULL,
     used BOOLEAN NOT NULL DEFAULT 0,
     used_at TIMESTAMP,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
     created_at TIMESTAMP NOT NULL,
     expires_at TIMESTAMP NOT NULL
 );
@@ -114,5 +116,58 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		}
 	}
 
+	if err := ensureAdminGrantColumns(ctx, db); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// ensureAdminGrantColumns idempotently adds attempt tracking columns to
+// pre-existing admin_grants tables created before attempts/max_attempts existed.
+func ensureAdminGrantColumns(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, "PRAGMA table_info(admin_grants);")
+	if err != nil {
+		return fmt.Errorf("failed to inspect admin_grants columns: %w", err)
+	}
+
+	hasAttempts := false
+	hasMaxAttempts := false
+	for rows.Next() {
+		var (
+			cid        int
+			name       string
+			colType    string
+			notNull    int
+			defaultVal sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &defaultVal, &pk); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("failed to scan admin_grants column info: %w", err)
+		}
+		switch name {
+		case "attempts":
+			hasAttempts = true
+		case "max_attempts":
+			hasMaxAttempts = true
+		}
+	}
+	iterErr := rows.Err()
+	_ = rows.Close()
+	if iterErr != nil {
+		return fmt.Errorf("error iterating admin_grants column info: %w", iterErr)
+	}
+
+	if !hasAttempts {
+		if _, err := db.ExecContext(ctx, "ALTER TABLE admin_grants ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;"); err != nil {
+			return fmt.Errorf("failed to add attempts column to admin_grants: %w", err)
+		}
+	}
+	if !hasMaxAttempts {
+		if _, err := db.ExecContext(ctx, "ALTER TABLE admin_grants ADD COLUMN max_attempts INTEGER NOT NULL DEFAULT 3;"); err != nil {
+			return fmt.Errorf("failed to add max_attempts column to admin_grants: %w", err)
+		}
+	}
 	return nil
 }

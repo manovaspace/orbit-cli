@@ -3,6 +3,8 @@ package domain
 
 import (
 	"fmt"
+	"net"
+	"net/url"
 	"strings"
 	"time"
 
@@ -67,6 +69,56 @@ func IsNewerVersion(current, target string) bool {
 	return tgtVer.GreaterThan(curVer)
 }
 
+// IsLoopbackHost reports whether host refers to a local loopback address.
+func IsLoopbackHost(host string) bool {
+	h := strings.TrimSpace(host)
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+// IsTrustedGitHubAPIURL reports whether rawURL points to https://api.github.com
+// (default HTTPS port or 443) without embedded userinfo.
+func IsTrustedGitHubAPIURL(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.User != nil {
+		return false
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	if !strings.EqualFold(u.Hostname(), "api.github.com") {
+		return false
+	}
+	port := u.Port()
+	return port == "" || port == "443"
+}
+
+// ValidateReleaseAPIURL enforces HTTPS for remote release endpoints while
+// permitting plain HTTP on loopback addresses for local tests.
+func ValidateReleaseAPIURL(rawURL string) error {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("release API URL must be a valid absolute URL")
+	}
+	if u.User != nil {
+		return fmt.Errorf("release API URL must not contain userinfo")
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		if IsLoopbackHost(u.Hostname()) {
+			return nil
+		}
+		return fmt.Errorf("release API URL must use https scheme for non-loopback host %q", u.Hostname())
+	default:
+		return fmt.Errorf("release API URL must use https scheme, got %q", u.Scheme)
+	}
+}
+
 // ResolveAPIEndpoint constructs the full release API URL based on apiURL and repoSlug.
 func ResolveAPIEndpoint(apiURL, repoSlug string) string {
 	if apiURL == "" {
@@ -82,14 +134,18 @@ func ResolveAPIEndpoint(apiURL, repoSlug string) string {
 		return trimmed
 	}
 
-	if strings.Contains(trimmed, "github.com") {
-		if trimmed == "https://github.com" || trimmed == "http://github.com" || trimmed == "github.com" {
+	if strings.EqualFold(trimmed, "github.com") {
+		return fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", repoSlug)
+	}
+
+	if u, err := url.Parse(trimmed); err == nil && u.Host != "" && u.User == nil && strings.EqualFold(u.Scheme, "https") {
+		host := strings.ToLower(u.Hostname())
+		if host == "github.com" && (u.Path == "" || u.Path == "/") {
 			return fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", repoSlug)
 		}
-		if strings.Contains(trimmed, "api.github.com") {
+		if host == "api.github.com" {
 			return fmt.Sprintf("%s/repos/%s/releases/latest", trimmed, repoSlug)
 		}
-		return fmt.Sprintf("%s/api/v3/repos/%s/releases/latest", trimmed, repoSlug)
 	}
 
 	if strings.HasSuffix(trimmed, "/api/v1") || strings.Contains(trimmed, "/api/v1/") {
