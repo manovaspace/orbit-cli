@@ -328,15 +328,23 @@ cleanup_test_sandbox() {
 # ------------------------------------------------------------------------------
 
 ensure_binaries_built() {
+    if [ -z "${ORBIT_TEST_PREBUILT_BIN:-}" ]; then
+        log_info "Compiling orbit binary..."
+        mkdir -p "${BIN_DIR}"
+        (cd "${REPO_ROOT}" && GOWORK=off go build -o "${ORBIT_BIN}" ./cmd/orbit)
+        log_info "Compiling mockserver daemon..."
+        (cd "${REPO_ROOT}" && GOWORK=off go build -o "${MOCK_BIN}" ./test/testbed/mockserver)
+        return 0
+    fi
     if [ ! -f "${ORBIT_BIN}" ]; then
         log_info "Compiling orbit binary..."
         mkdir -p "${BIN_DIR}"
-        (cd "${REPO_ROOT}" && go build -o "${ORBIT_BIN}" ./cmd/orbit)
+        (cd "${REPO_ROOT}" && GOWORK=off go build -o "${ORBIT_BIN}" ./cmd/orbit)
     fi
     if [ ! -f "${MOCK_BIN}" ]; then
         log_info "Compiling mockserver daemon..."
         mkdir -p "${BIN_DIR}"
-        (cd "${REPO_ROOT}" && go build -o "${MOCK_BIN}" ./test/testbed/mockserver)
+        (cd "${REPO_ROOT}" && GOWORK=off go build -o "${MOCK_BIN}" ./test/testbed/mockserver)
     fi
 }
 

@@ -10,8 +10,13 @@ Supports hierarchical resolution with environment variables and command-line fla
 ### Options
 
 ```
-      --config string   Custom path to configuration file
-  -h, --help            help for config
+  -h, --help   help for config
+```
+
+### Options inherited from parent commands
+
+```
+      --config string   Custom path to Orbit CLI configuration file
 ```
 
 ### SEE ALSO

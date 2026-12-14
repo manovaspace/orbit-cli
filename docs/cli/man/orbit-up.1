@@ -1,0 +1,27 @@
+.nh
+.TH "ORBIT" "1" "Aug 2026" "Orbit Developer Platform" "Orbit Platform Manual"
+
+.SH NAME
+orbit-up - Start the local services this machine needs
+
+
+.SH SYNOPSIS
+\fBorbit up [flags]\fP
+
+
+.SH DESCRIPTION
+Start the native Postgres cluster and Mailpit that the selected repositories declare, creating the cluster and missing databases first. Services are left running; stop them with 'o down'. With services: external in machine.yaml, nothing is checked or started and the command exits 0.
+
+
+.SH OPTIONS
+\fB-h\fP, \fB--help\fP[=false]
+	help for up
+
+
+.SH OPTIONS INHERITED FROM PARENT COMMANDS
+\fB--config\fP=""
+	Custom path to Orbit CLI configuration file
+
+
+.SH SEE ALSO
+\fBorbit(1)\fP

@@ -1,0 +1,59 @@
+.nh
+.TH "ORBIT" "1" "Aug 2026" "Orbit Developer Platform" "Orbit Platform Manual"
+
+.SH NAME
+orbit-setup - Set up this machine for the projects you choose
+
+
+.SH SYNOPSIS
+\fBorbit setup [flags]\fP
+
+
+.SH DESCRIPTION
+Records the machine choices (projects, services, git protocol, workspace) in machine.yaml,
+then clones the chosen repositories and prepares their toolchains, services and env files.
+Without --projects an interactive run asks which projects to use; a non-interactive run
+(CI=true or stdin not a terminal) must be given --projects.
+Run 'o doctor' to check the setup without changing anything.
+
+
+.SH OPTIONS
+\fB--git-protocol\fP=""
+	Git protocol for clones: https or ssh (saved)
+
+.PP
+\fB-h\fP, \fB--help\fP[=false]
+	help for setup
+
+.PP
+\fB--json\fP[=false]
+	Print the result as a JSON envelope
+
+.PP
+\fB--plan\fP[=false]
+	Show what would change; change nothing and save nothing
+
+.PP
+\fB--projects\fP=[]
+	Projects to set up, comma-separated; replaces the saved list
+
+.PP
+\fB--services\fP=""
+	Local services: native, container or external (saved)
+
+.PP
+\fB--workspace\fP=""
+	Workspace directory, absolute or ~/ (saved)
+
+.PP
+\fB--yes\fP[=false]
+	Apply without asking to confirm
+
+
+.SH OPTIONS INHERITED FROM PARENT COMMANDS
+\fB--config\fP=""
+	Custom path to Orbit CLI configuration file
+
+
+.SH SEE ALSO
+\fBorbit(1)\fP

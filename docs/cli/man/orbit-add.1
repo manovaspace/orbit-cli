@@ -1,0 +1,37 @@
+.nh
+.TH "ORBIT" "1" "Aug 2026" "Orbit Developer Platform" "Orbit Platform Manual"
+
+.SH NAME
+orbit-add - Select projects and set up their repositories
+
+
+.SH SYNOPSIS
+\fBorbit add \&... [flags]\fP
+
+
+.SH DESCRIPTION
+Changes the chosen projects in machine.yaml and applies the setup.
+Removing a project never deletes a directory: repositories that are cloned but no longer
+selected are listed, and you remove them yourself.
+
+
+.SH OPTIONS
+\fB-h\fP, \fB--help\fP[=false]
+	help for add
+
+.PP
+\fB--json\fP[=false]
+	Print the result as a JSON envelope
+
+.PP
+\fB--yes\fP[=false]
+	Apply without asking to confirm
+
+
+.SH OPTIONS INHERITED FROM PARENT COMMANDS
+\fB--config\fP=""
+	Custom path to Orbit CLI configuration file
+
+
+.SH SEE ALSO
+\fBorbit(1)\fP

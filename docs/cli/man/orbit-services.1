@@ -1,0 +1,31 @@
+.nh
+.TH "ORBIT" "1" "Aug 2026" "Orbit Developer Platform" "Orbit Platform Manual"
+
+.SH NAME
+orbit-services - Show the state of the local services
+
+
+.SH SYNOPSIS
+\fBorbit services [flags]\fP
+
+
+.SH DESCRIPTION
+Show whether Postgres and Mailpit run, on which port, and whether orbit or another process owns the listener. Reads only; nothing is started or stopped.
+
+
+.SH OPTIONS
+\fB-h\fP, \fB--help\fP[=false]
+	help for services
+
+.PP
+\fB--json\fP[=false]
+	Print the result as a JSON envelope
+
+
+.SH OPTIONS INHERITED FROM PARENT COMMANDS
+\fB--config\fP=""
+	Custom path to Orbit CLI configuration file
+
+
+.SH SEE ALSO
+\fBorbit(1)\fP

@@ -34,10 +34,12 @@ assert_contains "${list_table}" "Orbit Developer Invitations" "Invite list table
 assert_contains "${list_table}" "active" "Status is active"
 
 log_step "Listing invitations in JSON format..."
-list_json=$(run_orbit invite list --format json)
-assert_json_field "${list_json}" ".[0].email" "charlie@example.com" "JSON invite record has matching email"
-assert_json_field "${list_json}" ".[0].scope" "core" "JSON invite scope matches"
-assert_json_field "${list_json}" ".[0].revoked" "false" "JSON invite revoked flag is false"
+list_json=$(run_orbit invite list --json)
+assert_json_field "${list_json}" ".schemaVersion" "1" "JSON schemaVersion is 1"
+assert_json_field "${list_json}" ".ok" "true" "JSON ok flag is true"
+assert_json_field "${list_json}" ".data[0].email" "charlie@example.com" "JSON invite record has matching email"
+assert_json_field "${list_json}" ".data[0].scope" "core" "JSON invite scope matches"
+assert_json_field "${list_json}" ".data[0].revoked" "false" "JSON invite revoked flag is false"
 
 cleanup_test_sandbox
 scenario_end
@@ -52,9 +54,9 @@ seed_owner_vault
 log_step "Creating invitation token for revoke testing..."
 run_orbit invite create revoke-me@example.com --scope "core" --no-send >/dev/null
 
-list_json=$(run_orbit invite list --format json)
-invite_id=$(echo "${list_json}" | jq -r '.[0].id')
-invite_tok=$(echo "${list_json}" | jq -r '.[0].token')
+list_json=$(run_orbit invite list --json)
+invite_id=$(echo "${list_json}" | jq -r '.data[0].id')
+invite_tok=$(echo "${list_json}" | jq -r '.data[0].token')
 
 log_step "Validating active token against mock server..."
 val_active=$(curl -s "${ORBIT_API_URL}/v1/onboard/validate?token=${invite_tok}")
@@ -65,12 +67,16 @@ revoke_out=$(run_orbit invite revoke "${invite_id}")
 assert_contains "${revoke_out}" "Invitation Revoked" "Revoke confirmation output"
 
 log_step "Verifying revoked item is hidden by default in invite list..."
-default_list=$(run_orbit invite list --format json)
-assert_json_field "${default_list}" "length" "0" "Default invite list hides revoked invitations"
+default_list=$(run_orbit invite list --json)
+assert_json_field "${default_list}" ".schemaVersion" "1" "Default invite list JSON schemaVersion is 1"
+assert_json_field "${default_list}" ".ok" "true" "Default invite list JSON ok is true"
+assert_json_field "${default_list}" ".data | length" "0" "Default invite list hides revoked invitations"
 
 log_step "Verifying revoked status with --all in invite list..."
-revoked_list=$(run_orbit invite list --all --format json)
-assert_json_field "${revoked_list}" ".[0].revoked" "true" "JSON revoked field updated to true with --all"
+revoked_list=$(run_orbit invite list --all --json)
+assert_json_field "${revoked_list}" ".schemaVersion" "1" "Revoked invite list JSON schemaVersion is 1"
+assert_json_field "${revoked_list}" ".ok" "true" "Revoked invite list JSON ok is true"
+assert_json_field "${revoked_list}" ".data[0].revoked" "true" "JSON revoked field updated to true with --all"
 
 log_step "Testing bulk revoke on new invites..."
 run_orbit invite create bulk1@example.com --scope "core" --no-send >/dev/null

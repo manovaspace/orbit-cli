@@ -20,7 +20,7 @@ orbit config unset <key> [flags]
 ### Options inherited from parent commands
 
 ```
-      --config string   Custom path to configuration file
+      --config string   Custom path to Orbit CLI configuration file
 ```
 
 ### SEE ALSO

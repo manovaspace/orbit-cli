@@ -1,0 +1,32 @@
+.nh
+.TH "ORBIT" "1" "Aug 2026" "Orbit Developer Platform" "Orbit Platform Manual"
+
+.SH NAME
+orbit-projects - List the workspace projects, whether you chose them and whether their repos are cloned
+
+
+.SH SYNOPSIS
+\fBorbit projects [flags]\fP
+
+
+.SH DESCRIPTION
+State is cloned when every repository of the project has a .git/HEAD on disk, not cloned when none
+does, and partial otherwise. Nothing is fetched from the network.
+
+
+.SH OPTIONS
+\fB-h\fP, \fB--help\fP[=false]
+	help for projects
+
+.PP
+\fB--json\fP[=false]
+	Print the result as a JSON envelope
+
+
+.SH OPTIONS INHERITED FROM PARENT COMMANDS
+\fB--config\fP=""
+	Custom path to Orbit CLI configuration file
+
+
+.SH SEE ALSO
+\fBorbit(1)\fP

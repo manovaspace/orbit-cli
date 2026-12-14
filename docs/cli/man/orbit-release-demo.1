@@ -23,11 +23,15 @@ Opens a pull request from main to demo, creating demo from main when it is missi
 
 .PP
 \fB--method\fP="merge"
-	Merge method (merge, squash, rebase, rebase-merge)
+	Merge method (merge only)
 
 .PP
 \fB--override\fP=""
 	Merge despite failing checks and record the reason as a PR comment
+
+.PP
+\fB--wait-timeout\fP=20m0s
+	Maximum time to wait for pending commit checks
 
 
 .SH OPTIONS INHERITED FROM PARENT COMMANDS

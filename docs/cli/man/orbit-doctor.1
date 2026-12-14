@@ -2,7 +2,7 @@
 .TH "ORBIT" "1" "Aug 2026" "Orbit Developer Platform" "Orbit Platform Manual"
 
 .SH NAME
-orbit-doctor - Run pre-flight system diagnostics and environment health checks
+orbit-doctor - Check this machine against the setup, without changing it
 
 
 .SH SYNOPSIS
@@ -10,16 +10,16 @@ orbit-doctor - Run pre-flight system diagnostics and environment health checks
 
 
 .SH DESCRIPTION
-Local diagnostics are the default: no remote probes, updater activity or repairs. --remote selects SSH, Docker daemon, listener and cloud probes. --fix explicitly selects repairs; --accept-host-keys additionally requires --remote --fix. --local rejects remote probes and repairs.
+Checks the machine against the setup selected in machine.yaml and lists the pending changes; it never changes the machine. A pending change or a failed check exits 1; run 'o setup' to apply the changes. --remote adds SSH, Docker daemon, listener and cloud probes. --local is the default and accepted as a no-op.
 
 
 .SH OPTIONS
 \fB--accept-host-keys\fP[=false]
-	Accept new SSH host keys (requires --remote --fix)
+	Refused: doctor never changes the machine
 
 .PP
 \fB-f\fP, \fB--fix\fP[=false]
-	Automatically install and configure missing toolchain dependencies
+	Refused: doctor never changes the machine; run o setup
 
 .PP
 \fB-h\fP, \fB--help\fP[=false]
@@ -27,11 +27,11 @@ Local diagnostics are the default: no remote probes, updater activity or repairs
 
 .PP
 \fB--json\fP[=false]
-	Print the diagnostic report as a JSON envelope
+	Print the result as a JSON envelope
 
 .PP
 \fB--local\fP[=false]
-	Explicitly require diagnostics without remote probes or writes (default behavior)
+	Accepted for compatibility; the check is local by default
 
 .PP
 \fB--non-interactive\fP[=false]
