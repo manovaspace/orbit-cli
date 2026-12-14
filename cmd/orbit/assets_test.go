@@ -115,6 +115,15 @@ func TestAssetsStatusJSONReportsMissing(t *testing.T) {
 	if !strings.Contains(env.Error.Message, "missing or mismatched") {
 		t.Errorf("message = %q", env.Error.Message)
 	}
+	var data struct {
+		Problems int `json:"problems"`
+	}
+	if err := json.Unmarshal(env.Data, &data); err != nil {
+		t.Fatalf("decoding problem data: %v", err)
+	}
+	if data.Problems != 1 {
+		t.Errorf("data problems = %d, want 1 carried on the failure envelope", data.Problems)
+	}
 }
 
 func TestAssetsPullJSONRestoresFile(t *testing.T) {

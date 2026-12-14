@@ -1,1 +1,1 @@
-{"schemaVersion":1,"ok":false,"error":{"code":"failed","message":"1 asset(s) missing or mismatched"}}
+{"schemaVersion":1,"ok":false,"data":{"repositories":[{"path":"repo","files":[{"path":"docs/a.pdf","state":"missing"}]}],"problems":1},"error":{"code":"failed","message":"1 asset(s) missing or mismatched"}}

@@ -15,6 +15,8 @@ var rawOutputCall = regexp.MustCompile(`fmt\.Fprint(f|ln)?\(`)
 
 const rawOutputAllowPath = "testdata/raw-output-allow.txt"
 
+const rawOutputAllowPkgPath = "testdata/raw-output-allow-pkg.txt"
+
 // rawOutputAllowEntry is one '<filename> <count>  # reason' line.
 type rawOutputAllowEntry struct {
 	file  string
@@ -28,7 +30,7 @@ type rawOutputAllowEntry struct {
 // new call cannot land unnoticed and a migrated command must lower its entry.
 func TestRawOutputGuard(t *testing.T) {
 	counted, files := countRawOutputCalls(t)
-	allowed := readRawOutputAllowlist(t)
+	allowed := readRawOutputAllowlist(t, rawOutputAllowPath, false)
 
 	for i := 1; i < len(allowed); i++ {
 		if allowed[i].file <= allowed[i-1].file {
@@ -63,6 +65,67 @@ func TestRawOutputGuard(t *testing.T) {
 	}
 }
 
+// TestRawOutputGuardPkg extends the ADR-047 D1 guard to pkg/*/application.
+// Application services print progress and diagnostics through injected
+// writers; command results are typed values the cmd layer renders, and the
+// cmd layer discards the service writer in --json mode. The allowlist pins
+// the current counts so a new raw print under pkg cannot land unnoticed;
+// when a service migrates a print to a progress callback, lower its entry.
+func TestRawOutputGuardPkg(t *testing.T) {
+	matches, err := filepath.Glob("../../pkg/*/application/*.go")
+	if err != nil {
+		t.Fatalf("glob pkg application files: %v", err)
+	}
+	counted := make(map[string]int, len(matches))
+	var files []string
+	for _, match := range matches {
+		if strings.HasSuffix(match, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(match)
+		if err != nil {
+			t.Fatalf("read %s: %v", match, err)
+		}
+		key := filepath.ToSlash(strings.TrimPrefix(match, "../../"))
+		files = append(files, key)
+		counted[key] = len(rawOutputCall.FindAllIndex(src, -1))
+	}
+	if len(files) == 0 {
+		t.Fatal("no non-test .go files found under pkg/*/application; the guard is not checking anything")
+	}
+
+	allowed := readRawOutputAllowlist(t, rawOutputAllowPkgPath, true)
+	for i := 1; i < len(allowed); i++ {
+		if allowed[i].file <= allowed[i-1].file {
+			t.Errorf("%s line %d: entries are not sorted by file path: %q comes after %q; keep the allowlist sorted and document each raw call against pkg/render (ADR-047 D1)", rawOutputAllowPkgPath, allowed[i].line, allowed[i].file, allowed[i-1].file)
+		}
+	}
+
+	allowedByFile := make(map[string]rawOutputAllowEntry, len(allowed))
+	for _, entry := range allowed {
+		allowedByFile[entry.file] = entry
+	}
+	for _, file := range files {
+		got := counted[file]
+		entry, listed := allowedByFile[file]
+		switch {
+		case !listed && got > 0:
+			t.Errorf("%s has %d raw fmt.Fprint* calls but %s allows 0 (no entry); route the print through a progress callback or record the call count with a reason", file, got, rawOutputAllowPkgPath)
+		case listed && got > entry.count:
+			t.Errorf("%s has %d raw fmt.Fprint* calls but %s allows %d; route the new print through a progress callback (ADR-047 D1)", file, got, rawOutputAllowPkgPath, entry.count)
+		case listed && got < entry.count:
+			t.Errorf("%s is allowed %d raw fmt.Fprint* calls but now has %d; lower the stale entry in %s", file, entry.count, got, rawOutputAllowPkgPath)
+		}
+		delete(allowedByFile, file)
+	}
+	for _, entry := range allowed {
+		if _, ok := allowedByFile[entry.file]; !ok {
+			continue
+		}
+		t.Errorf("%s line %d lists %q, but no non-test .go file exists at that path under pkg/*/application; remove the entry", rawOutputAllowPkgPath, entry.line, entry.file)
+	}
+}
+
 // countRawOutputCalls returns the number of fmt.Fprint* calls in every
 // non-test .go file in the package directory, and the sorted file names.
 func countRawOutputCalls(t *testing.T) (map[string]int, []string) {
@@ -93,14 +156,16 @@ func countRawOutputCalls(t *testing.T) (map[string]int, []string) {
 	return counted, files
 }
 
-// readRawOutputAllowlist parses '<filename> <count>  # reason' lines. Blank
-// lines and lines whose first non-space character is '#' are comments.
-func readRawOutputAllowlist(t *testing.T) []rawOutputAllowEntry {
+// readRawOutputAllowlist parses '<filename> <count>  # reason' lines from
+// path. Blank lines and lines whose first non-space character is '#' are
+// comments. With allowPaths the key may be a slash path; otherwise it must
+// be a bare file name.
+func readRawOutputAllowlist(t *testing.T, path string, allowPaths bool) []rawOutputAllowEntry {
 	t.Helper()
 
-	data, err := os.ReadFile(rawOutputAllowPath)
+	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("read %s: %v", rawOutputAllowPath, err)
+		t.Fatalf("read %s: %v", path, err)
 	}
 
 	var entries []rawOutputAllowEntry
@@ -116,24 +181,24 @@ func readRawOutputAllowlist(t *testing.T) []rawOutputAllowEntry {
 
 		fields := strings.Fields(line)
 		if len(fields) != 2 {
-			t.Fatalf("%s line %d: want '<filename> <count>', got %q", rawOutputAllowPath, i+1, line)
+			t.Fatalf("%s line %d: want '<filename> <count>', got %q", path, i+1, line)
 		}
 		count, err := strconv.Atoi(fields[1])
 		if err != nil || count < 0 {
-			t.Fatalf("%s line %d: invalid count %q", rawOutputAllowPath, i+1, fields[1])
+			t.Fatalf("%s line %d: invalid count %q", path, i+1, fields[1])
 		}
-		if filepath.Base(fields[0]) != fields[0] {
-			t.Fatalf("%s line %d: %q must be a bare file name, not a path", rawOutputAllowPath, i+1, fields[0])
+		if !allowPaths && filepath.Base(fields[0]) != fields[0] {
+			t.Fatalf("%s line %d: %q must be a bare file name, not a path", path, i+1, fields[0])
 		}
 		if seen[fields[0]] {
-			t.Fatalf("%s line %d: duplicate entry for %q", rawOutputAllowPath, i+1, fields[0])
+			t.Fatalf("%s line %d: duplicate entry for %q", path, i+1, fields[0])
 		}
 		seen[fields[0]] = true
 		entries = append(entries, rawOutputAllowEntry{file: fields[0], count: count, line: i + 1})
 	}
 
 	if len(entries) == 0 {
-		t.Fatalf("%s has no entries; list every file that still calls fmt.Fprint*", rawOutputAllowPath)
+		t.Fatalf("%s has no entries; list every file that still calls fmt.Fprint*", path)
 	}
 	return entries
 }

@@ -10,7 +10,9 @@ import (
 
 	"github.com/manovaspace/orbit-cli/pkg/audit"
 	"github.com/manovaspace/orbit-cli/pkg/audit/application"
+	auditdomain "github.com/manovaspace/orbit-cli/pkg/audit/domain"
 	"github.com/manovaspace/orbit-cli/pkg/output"
+	"github.com/manovaspace/orbit-cli/pkg/render"
 )
 
 // auditFixtureRoot locates the audit package workspace fixture.
@@ -247,5 +249,36 @@ func TestAuditAcceptedJSONCarriesItems(t *testing.T) {
 	}
 	if len(report.Unverified) != 0 {
 		t.Errorf("unverified = %+v, want none", report.Unverified)
+	}
+}
+
+// TestRenderAuditReportPlainFormat pins the plain audit text format. Audit
+// output is grepped by scripts and CI logs, so the line shapes are a
+// contract: severity and id first, then subject, actual, expected and fix.
+func TestRenderAuditReportPlainFormat(t *testing.T) {
+	result := audit.Result{Report: auditdomain.NewReport(), Detail: "2 repos"}
+	result.Findings = []auditdomain.Finding{
+		{ID: "versions.go", Severity: auditdomain.SeverityError, Subject: "orbit/x", Actual: "go 1.27.4", Expected: "go 1.27.5", Fix: "o sync"},
+		{ID: "ports.free", Severity: auditdomain.SeverityWarn, Subject: "10000"},
+	}
+	result.Accepted = []auditdomain.Accepted{
+		{Check: "versions", Message: "versions pin absent", Reason: "pins absent on this host"},
+	}
+	result.Unverified = []string{"network probe skipped"}
+
+	var buf bytes.Buffer
+	p := render.NewPrinter(&buf)
+	renderAuditReport(p, result)
+	if err := p.Err(); err != nil {
+		t.Fatalf("render err: %v", err)
+	}
+
+	want := "ERROR versions.go  orbit/x  actual go 1.27.4  expected go 1.27.5  fix: o sync\n" +
+		"WARN  ports.free  10000\n" +
+		"ACCEPTED versions pin absent (pins absent on this host)\n" +
+		"UNVERIFIED network probe skipped\n" +
+		"summary: 2 findings (1 errors, 1 warnings), 1 unverified, 1 accepted — 2 repos\n"
+	if buf.String() != want {
+		t.Errorf("audit text =\n%q\nwant\n%q", buf.String(), want)
 	}
 }

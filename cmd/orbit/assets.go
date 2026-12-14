@@ -137,6 +137,10 @@ func newAssetsAddCmd() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()
+			uiOut := io.Writer(out)
+			if jsonFlag {
+				uiOut = io.Discard
+			}
 			abs, err := filepath.Abs(args[0])
 			if err != nil {
 				writeAssetsFailure(out, jsonFlag, err)
@@ -152,7 +156,7 @@ func newAssetsAddCmd() *cobra.Command {
 				writeAssetsFailure(out, jsonFlag, err)
 				return err
 			}
-			res, err := newAssetsService(cmd.OutOrStdout(), store).Add(cmd.Context(), repoRoot, rel)
+			res, err := newAssetsService(uiOut, store).Add(cmd.Context(), repoRoot, rel)
 			if err != nil {
 				writeAssetsFailure(out, jsonFlag, err)
 				return err
@@ -199,7 +203,9 @@ func newAssetsStatusCmd() *cobra.Command {
 			if jsonFlag {
 				if res.Problems > 0 {
 					problemErr := clierr.Failed(fmt.Sprintf("%d asset(s) missing or mismatched", res.Problems))
-					_ = output.Write(out, output.Failure(problemErr))
+					env := output.Failure(problemErr)
+					env.Data = res
+					_ = output.Write(out, env)
 					return problemErr
 				}
 				return output.Write(out, output.Success(res))

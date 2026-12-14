@@ -295,7 +295,7 @@ func newInviteListCmd() *cobra.Command {
 
 			svc, err := inviteService(cmd, storeFileFlag, "")
 			if err != nil {
-				err = fmt.Errorf("failed to initialize invite store: %w", err)
+				err = clierr.Wrap(err, clierr.Usage("failed to initialize invite store"))
 				identityWriteFailure(out, asJSON, err)
 				return err
 			}
