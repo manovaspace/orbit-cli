@@ -8,8 +8,8 @@ Source of truth: `pkg/output/output.go` (envelope), `pkg/clierr/clierr.go` (exit
 
 | Flag | Where | Output |
 | --- | --- | --- |
-| `--json` | Every command except `completion` | Result wrapped in the envelope below, on stdout |
-| `--format json` (`-f json`) | `admin status`, `invite list`, `config show`, `config list` only | `admin status` and `invite list`: same envelope as `--json`. `config show` and `config list`: bare JSON payload, no envelope |
+| `--json` | Every command except `completion` (including `up` and `down`, tracked in `#177`) | Result wrapped in the envelope below, on stdout |
+| `--format json` (`-f json`) | `admin status`, `invite list`, `config show`, `config list` only | `admin status` and `invite list`: same envelope as `--json`. `config show` and `config list`: bare JSON payload, no envelope (use `--json` for the envelope) |
 
 Rules that follow from the code:
 
@@ -84,6 +84,6 @@ Fields:
 
 The 2026-09 testing spec (section 3.1) said agents run commands with `--format json` (or `--json`) and that the two are interchangeable. The code differs:
 
-1. `--json` is the envelope flag. `--format json` exists on only four commands. On `config show` and `config list` it prints a bare payload, not an envelope, and failures are not wrapped.
+1. `--json` is the envelope flag across all non-completion commands (including `up` and `down` per `#177`). `--format json` exists on only four commands. On `config show` and `config list`, `--format json` prints a bare payload without an envelope and failures are not wrapped; pass `--json` instead when you want the `{schemaVersion, ok, data}` envelope.
 2. The spec did not define the envelope, failure routing or exit codes. They are defined here as implemented in `pkg/output`, `pkg/clierr` and `cmd/orbit/main.go`.
 3. Fixed: `config show --format json` and `config show --json` no longer print plaintext values for `custom.*` keys that look like credentials (`pass`, `secret`, `token`, `key`, `auth`). They print `********`, as the spec requires (Tier-1 invariant 5 in `docs/testing/tier1-invariants.md`). `config list` and `config get` mask the same keys; `config get --raw` is the only plaintext path. The JSON contract itself is unchanged.

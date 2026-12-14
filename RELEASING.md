@@ -13,8 +13,10 @@ to `main`, the `release-please` workflow opens or updates one bot release pull r
 reviewed, a maintainer merges it, and the same workflow creates the `vX.Y.Z` tag and the GitHub
 release with the generated notes. Nobody bumps a version or pushes a tag by hand.
 
-The release branch (`release-please--branches--main`) exists only while the pull request is open.
-There is no long-lived release branch (ADR-044 D2).
+The release-please branch (`release-please--branches--main`) exists only while the bot release
+pull request is open. For staged repository releases, `orbit release staging <repo>` opens a pull
+request from `main` into the long-lived `release` branch, and `orbit release prod <repo> [tag]`
+merges the open release PR or checks a `vX.Y.Z` tag on `release` (ADR-090).
 
 ## Order: notes first, binaries second
 
@@ -55,8 +57,8 @@ also be a Conventional Commit.
 than MAJOR. `bump-patch-for-minor-pre-major` is off, so `feat:` keeps bumping MINOR rather than
 PATCH. When the project reaches `1.0.0`, breaking changes become MAJOR.
 
-The latest tag was `v0.10.0`, so `.release-please-manifest.json` starts at `0.10.0`. The next
-release pull request proposes the version the merged commits call for.
+`.release-please-manifest.json` tracks the current released version (`0.24.2` as of the latest
+release). The next release pull request proposes the version the merged commits call for.
 
 ## How to read the release pull request
 
@@ -74,10 +76,19 @@ Land the conflicting change on `main` and let the bot rebuild the pull request.
 ## Checks on the release pull request
 
 `.github/workflows/ci.yml` runs on every pull request into `main`, including the release pull
-request, and calls `manovaspace/ci@v1` with `stack: go`. It is the same gate as any other pull
-request; there is no separate release-tier workflow in this repository.
+request, and calls `manovaspace/ci@v1` with `stack: go`. When `install.sh`, `pkg/setup/**`,
+`cmd/orbit/setup.go`, `cmd/orbit/services.go`, or the `orbit-server` installer paths change,
+`.github/workflows/setup-e2e.yml` also runs on `pull_request` (and `workflow_dispatch`) across
+`ubuntu-24.04` and `macos-latest`.
 
-Do not merge while this check is red or pending. `o pr merge` refuses in both cases (ADR-037).
+Do not merge while checks are red or pending. `o pr merge` refuses in both cases (ADR-037 / ADR-065).
+
+### Staged Promotion (`orbit release staging` & `orbit release prod`)
+
+Per ADR-090, `orbit release staging <repo>` opens a pull request from `main` into the long-lived
+`release` branch when none is open, and `orbit release prod <repo> [tag]` either merges the open
+release pull request through the `o pr merge` gate or verifies that `<tag>` exists on `origin` and
+is reachable from `release`.
 
 ## What merging does
 
@@ -120,7 +131,7 @@ Names only — never put a value in this file.
 | --- | --- | --- |
 | `RELEASE_TOKEN` | `release-please` workflow | Personal access token so the release pull request triggers its own checks and the tag push triggers `release.yml` |
 | `GH_READ_TOKEN` | CI | Read access to private `github.com/manovaspace` modules |
-| `NPM_TOKEN` | CI | Read access to the `@orbit` npm scope |
+| `SETUP_E2E_TOKEN` | `setup-e2e.yml` | Fine-grained PAT with read-only Contents on `manovaspace/handbook` and `manovaspace/falak` |
 | `GHCR_USERNAME` | `release.yml` container job | GHCR login user for the `orbit-server` image |
 | `GHCR_TOKEN` | `release.yml` container job | GHCR push token; when empty the image build and push are skipped |
 

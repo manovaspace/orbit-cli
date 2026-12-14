@@ -1,1 +1,11 @@
-/.github/workflows/ @manova/owners
+/.github/ @manova/owners
+/install.sh @manova/owners
+/pkg/onboard/infrastructure/server/install.sh @manova/owners
+/Dockerfile @manova/owners
+/go.mod @manova/owners
+/go.sum @manova/owners
+/AGENTS.md @manova/owners
+/pkg/onboard/ @manova/owners
+/pkg/owner/ @manova/owners
+/pkg/invite/ @manova/owners
+* @manova/owners

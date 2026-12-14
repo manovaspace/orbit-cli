@@ -27,21 +27,21 @@ Orbit CLI follows a dual-binary architecture:
 
 - **Workspace Management**: `orbit setup`, `orbit add`, `orbit remove`, `orbit projects`, `orbit sync`, `orbit status`, `orbit repair`, `orbit update` — records machine choices in `machine.yaml`, parses `workspace.yaml`, and orchestrates git repositories, toolchains, and dependencies (`orbit init` remains as a hidden alias of `orbit setup`). `orbit status` distinguishes **not cloned** vs **gitless** (files, no `.git`). `orbit repair` copies `.git` onto gitless trees; it never `checkout -f`.
 - **Gitignored assets (R2)**: `orbit assets pull|push|add|status` — private Cloudflare R2 for PDFs/PNGs listed in `orbit-assets.yaml` ([ADR-022](../../handbook/docs/orbit/decisions/022-gitignored-assets-on-r2.md)). Rebuildable `bin/` and `dist/` stay gitignored and are not stored on R2.
-- **Diagnostics & Auto-Healing**: `orbit doctor` (`--fix`) — comprehensive checks for Docker, Go toolchain, Node/Bun, disk space, dev ports, git remotes, and workspace integrity with automated fixes.
+- **Diagnostics (`orbit doctor`)**: strictly read-only (`--local` default, `--remote` for SSH/daemon/cloud probes) — checks Docker, Go toolchain, Node/Bun, disk space, dev ports, git remotes, and workspace integrity. Mutations belong to `orbit setup`; `--fix` and `--accept-host-keys` are refused with a usage error.
 - **Environment Validation**: `orbit env check` — validates local `.env` files against `.env.example` across all workspace modules.
 - **50-Port Allocation**: `orbit port list`, `orbit port allocate` — 50-port blocks per ADR-058.
 - **Workspace Migrations**: `orbit migrate` (applies pending) and `orbit migrate status`.
 - **Local Services & Dev Orchestration**: `orbit up`, `orbit down`, `orbit services` manage native local Postgres and Mailpit for selected projects; `orbit dev up|down|tier2|caddy|portal|logs` manages the container dev stack.
-- **Client & Dev Onboarding**: `orbit invite`, `orbit setup` — workstation invite tokens (does **not** create lldap users) and interactive/non-interactive machine setup (`--plan` previews without mutating). Staff directory: `orbit staff` HMAC client → orbit-staff ([staff lifecycle](https://handbook.internal.manova.space/docs/guides/staff-lifecycle)). CLI is implemented; the staff HTTP service is not live yet.
-- **Pull Request & Delivery Lifecycle**: `orbit pr create`, `orbit pr merge`, `orbit pr status`, `orbit pr deliver` — automated branch pushing, Forgejo PR creation, PR status listing (one repository or every manifest repository matching a name pattern with `*`), merging, and full end-to-end branch delivery with fast-forward trunk re-sync per ADR-026. Non-release pull requests merge with no checks, skipped checks or only the secret scan; failed or pending checks refuse. Release and Renovate pull requests (`release-please--`, `changeset-release/`, `renovate/` heads) need a passing CI check. `--override "reason"` records an override comment, `--allow-no-checks` lets a release or Renovate pull request with no reported checks merge, and deliver (plus `create --merge`) waits for pending checks up to `--wait-timeout`.
-- **Release & Demo Promotion**: `orbit release status|check|demo|prod` — reads the bot release PR and its release-tier check, promotes `main` to `demo` through a PR after the `main` commit's checks pass, and merges the release PR. Library repos (`.changeset/config.json`) dispatch `publish.yml`; the owner still approves the `npm-publish` environment. `release check --local` runs the release tier against the existing dev Postgres, Redis and NATS with a throwaway database and starts no containers ([ADR-044](../../handbook/docs/orbit/decisions/065-delivery.md)).
+- **Client & Dev Onboarding**: `orbit invite`, `orbit setup` — workstation invite tokens (does **not** create lldap users) and interactive/non-interactive machine setup (`--plan` previews without mutating). Staff directory: `orbit staff` HMAC client → `orbit-staff` (`https://staff.internal.manova.space`, live; [staff lifecycle](https://handbook.internal.manova.space/docs/guides/staff-lifecycle)). Pure HTTP/API commands (`staff`) are unblocked on macOS/hostgate.
+- **Pull Request & Delivery Lifecycle**: `orbit pr create`, `orbit pr merge`, `orbit pr status`, `orbit pr deliver` — automated branch pushing, GitHub PR creation (`gh` CLI, ADR-065), PR status listing (one repository or every manifest repository matching a name pattern with `*`), merging, and full end-to-end branch delivery with fast-forward trunk re-sync per ADR-026. Non-release pull requests merge with no checks, skipped checks or only the secret scan; failed or pending checks refuse. Release and Renovate pull requests (`release-please--`, `changeset-release/`, `renovate/` heads) need a passing CI check. `--override "reason"` records an override comment, `--allow-no-checks` lets a release or Renovate pull request with no reported checks merge, and deliver (plus `create --merge`) waits for pending checks up to `--wait-timeout`.
+- **Release & Promotion**: `orbit release status|check|staging|demo|prod` — reads the bot release PR and its release-tier check, opens the `main` → `release` staging PR (`staging`), promotes `main` to `demo` through a PR after the `main` commit's checks pass, and merges the release PR or checks a `prod <repo> <tag>` release. Library repos (`.changeset/config.json`) dispatch `publish.yml`; the owner still approves the `npm-publish` environment. `release check --local` runs the release tier against the existing dev Postgres, Redis and NATS with a throwaway database and starts no containers ([ADR-065](../../handbook/docs/orbit/decisions/065-delivery.md), [ADR-090](../../handbook/docs/orbit/decisions/090-staged-releases.md)).
 - **System Administration**: `orbit admin init` — root system ownership initialization, out-of-band email OTP challenges, and sealed vault management (`~/.config/orbit/owner.json`).
 
 ## Non-negotiables
 
 1. **`o` commands, never `cd` loops** — every agent using orbit-cli must use `orbit` / `o` commands for workspace orchestration.
-2. **`log/slog` only** — no `log.Printf`, `fmt.Println`, or other loggers anywhere.
-3. **`orbit doctor --local` for research and inspection** — diagnostics never implicitly heal. Only select `--fix` when repairs are explicitly authorized; remote probes require `--remote`, and host-key acceptance additionally requires `--accept-host-keys --fix`.
+2. **`log/slog` for `orbit-server` and stderr warnings; `pkg/render` for CLI output** — `orbit-server` and server packages (`cmd/orbit-server/`, `pkg/onboard/infrastructure/server/`) plus stderr warnings use `log/slog`. CLI text and `--json` output go through `pkg/render` (`render.Printer` / `render.Emit`) and `pkg/output` (`ADR-047`); never use raw `fmt.Fprint*` or bypass `pkg/render` with direct `pkg/tui` Lipgloss prints.
+3. **`orbit doctor` is strictly read-only** — diagnostics never mutate the machine (`--local` is the default; `--remote` opts in to SSH/daemon/cloud probes). `--fix` and `--accept-host-keys` are refused; run `o setup` to apply changes.
 4. **Port allocation via ADR-058** — never hardcode ports. Use `o port list` to inspect allocations.
 5. **Sequential migrations** — `orbit migrate` only; never run raw SQL against production.
 6. **`orbit staff` is HMAC-auth only** — never embed admin credentials in workstation commands.
@@ -62,17 +62,19 @@ Orbit CLI follows a dual-binary architecture:
 
 ### Build & Test
 
+When running inside the multi-repo workspace (`go.work`), pass `GOWORK=off` if workspace `go.work` lags `go.mod`. Pass `-ldflags "-X main.version=dev"` when building locally so `orbit version` reports `dev` instead of the fallback `version` variable:
+
 ```bash
-go build -o bin/orbit ./cmd/orbit
-go build -o bin/orbit-server ./cmd/orbit-server
-go test ./...
+GOWORK=off go build -ldflags "-X main.version=dev" -o bin/orbit ./cmd/orbit
+GOWORK=off go build -ldflags "-X main.version=dev" -o bin/orbit-server ./cmd/orbit-server
+GOWORK=off go test ./...
 ```
 
 ### CLI Invocations
 
 Run `orbit --help` / `orbit <cmd> --help`; generated reference lives in `docs/cli/` (`orbit doc -f markdown -o docs/cli`). Non-obvious:
 
-- `orbit doctor --fix` and `orbit repair` modify the workspace; run read-only `orbit doctor --local` first.
+- `orbit doctor --local` is read-only (default); `orbit setup` and `orbit repair` modify the workspace.
 - `orbit staff recreate` is blocked; use the Keycloak cleanup procedure.
 - `orbit pr deliver` pushes, opens the PR, merges and fast-forwards in one step.
 - `orbit assets add <path>` updates `orbit-assets.yaml` and `.gitignore`.
@@ -85,7 +87,7 @@ go run ./cmd/orbit-server --dev --addr :8080 --smtp-host mail.manova.space --smt
 
 ## Structure & Packages
 
-`cmd/orbit/` (Cobra tree), `cmd/orbit-server/` (edge daemon, mail gateway), `pkg/<name>/` one package per command area (`doctor`, `manifest`, `migrate`, `ports`, `pr`, `setup`, `invite`, `owner`, `updater`, `client`, `staffhmac`, `config`, `env`, `provisioner`, `orchestrator`, `assets`, `render`, `tui`). `ls pkg/` and each package doc comment give the role.
+`cmd/orbit/` (Cobra tree), `cmd/orbit-server/` (edge daemon), `pkg/<name>/` one package per area (`assets`, `audit`, `ci`, `client`, `clierr`, `config`, `dev`, `doctor`, `env`, `host`, `invite`, `istty`, `manifest`, `migrate`, `onboard`, `output`, `owner`, `ports`, `pr`, `release`, `render`, `runner`, `setup`, `staff`, `staffhmac`, `table`, `tui`, `uninstall`, `updater`, `workspace`). `ls pkg/` and each package doc comment give the role.
 
 ## Documentation
 
@@ -105,16 +107,16 @@ go run ./cmd/orbit-server --dev --addr :8080 --smtp-host mail.manova.space --smt
 
 ## Session pre-flight
 
-1. `go build -o bin/orbit ./cmd/orbit` — confirm clean build before any changes
+1. `GOWORK=off go build -ldflags "-X main.version=dev" -o bin/orbit ./cmd/orbit` — confirm clean build before any changes
 2. `bash scripts/check-agent-cli.sh` — check the installed diagnostic interface using version/help only; if it fails, validate the source build before installing an update
 3. `o doctor --local` — inspect local toolchain without remote probes or repairs, after the compatibility check passes
 4. Optional: `o status orbit` — branch state for this scope
 
 ## Definition of done
 
-- [ ] `go build -o bin/orbit ./cmd/orbit` exits 0
-- [ ] `go test ./...` exits 0
-- [ ] `go vet ./...` exits 0
+- [ ] `GOWORK=off go build -ldflags "-X main.version=dev" -o bin/orbit ./cmd/orbit` exits 0
+- [ ] `GOWORK=off go test ./...` exits 0
+- [ ] `GOWORK=off go vet ./...` exits 0
 - [ ] `orbit doctor` shows no errors on clean workspace
 - [ ] Docs updated in `handbook/docs/orbit/guides/` if CLI commands changed
 
@@ -124,7 +126,7 @@ go run ./cmd/orbit-server --dev --addr :8080 --smtp-host mail.manova.space --smt
 - Invite and owner-challenge mail HTML/text come from the pinned `github.com/manovaspace/orbit-notifications/pkg/mailtemplates` module. Standalone builds must resolve it without a sibling replacement. Do not add HTML strings in `pkg/invite`.
 - Invite curl host is `https://orbit.manova.space` (not `get.manova.space`).
 - Never put the HMAC token or OTP in the email subject.
-- Use `pkg/tui` Lipgloss styling for output formatting — do not write unformatted console prints.
+- Format CLI output through `pkg/render` (`render.Printer` / `render.Emit`) and `pkg/output` (`ADR-047`) — do not write raw `fmt.Fprint*` or bypass `pkg/render` with direct `pkg/tui` Lipgloss prints.
 - Keep workstation CLI commands as pure API clients — do not embed server SMTP credentials in workstation commands.
 - Adhere strictly to ADR-058 50-port block allocations.
 - Never log OTP challenge codes or master cryptographic signing secrets in stdout/stderr.
