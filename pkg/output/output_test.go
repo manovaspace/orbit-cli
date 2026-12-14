@@ -12,8 +12,8 @@ import (
 
 func TestSuccessEnvelope(t *testing.T) {
 	env := Success(map[string]string{"scope": "orbit"})
-	if env.SchemaVersion != 1 {
-		t.Errorf("SchemaVersion = %d, want 1", env.SchemaVersion)
+	if env.SchemaVersion != 2 {
+		t.Errorf("SchemaVersion = %d, want 2", env.SchemaVersion)
 	}
 	if !env.OK {
 		t.Error("OK = false, want true")
@@ -30,8 +30,8 @@ func TestFailureFromClierr(t *testing.T) {
 	err := clierr.WithHint(clierr.Auth("token rejected"), "run orbit staff login")
 	env := Failure(err)
 
-	if env.SchemaVersion != 1 {
-		t.Errorf("SchemaVersion = %d, want 1", env.SchemaVersion)
+	if env.SchemaVersion != 2 {
+		t.Errorf("SchemaVersion = %d, want 2", env.SchemaVersion)
 	}
 	if env.OK {
 		t.Error("OK = true, want false")
@@ -86,10 +86,10 @@ func TestWriteSingleLine(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &decoded); err != nil {
 		t.Fatalf("output is not valid JSON: %v", err)
 	}
-	if decoded.SchemaVersion != 1 {
-		t.Errorf("schemaVersion = %d, want 1", decoded.SchemaVersion)
+	if decoded.SchemaVersion != 2 {
+		t.Errorf("schemaVersion = %d, want 2", decoded.SchemaVersion)
 	}
-	if !strings.HasPrefix(out, `{"schemaVersion":1,"ok":true,"data":`) {
+	if !strings.HasPrefix(out, `{"schemaVersion":2,"ok":true,"data":`) {
 		t.Errorf("unexpected key order: %q", out)
 	}
 }

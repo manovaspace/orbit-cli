@@ -311,11 +311,8 @@ func newInviteListCmd() *cobra.Command {
 			}
 
 			if asJSON {
-				displayed := res.Displayed
-				if displayed == nil {
-					displayed = []*invitedomain.InviteRecord{}
-				}
-				return output.Write(out, output.Success(displayed))
+				items, total := render.Page(res.Displayed, pageFlag, limitFlag)
+				return output.Write(out, output.Success(render.NewList(items, total, pageFlag, limitFlag)))
 			}
 
 			p := render.NewPrinter(out)

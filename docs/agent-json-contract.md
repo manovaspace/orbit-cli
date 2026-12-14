@@ -25,22 +25,22 @@ Every `--json` result is one line of JSON followed by a newline.
 Success:
 
 ```json
-{"schemaVersion":1,"ok":true,"data":{...}}
+{"schemaVersion":2,"ok":true,"data":{...}}
 ```
 
 Failure:
 
 ```json
-{"schemaVersion":1,"ok":false,"error":{"code":"failed","message":"sync completed with 1 error(s)"}}
+{"schemaVersion":2,"ok":false,"error":{"code":"failed","message":"sync completed with 1 error(s)"}}
 ```
 
 Fields:
 
 | Field | Type | Presence |
 | --- | --- | --- |
-| `schemaVersion` | integer | always; currently `1` |
+| `schemaVersion` | integer | always; currently `2` |
 | `ok` | boolean | always |
-| `data` | any JSON value (object, array or scalar) | success only, omitted when the payload is nil; array payloads are never null (for example `invite list` returns `[]`) |
+| `data` | any JSON value (object, array or scalar) | success only, omitted when the payload is nil; list commands return a page object `{items,total,page,limit}`; `items` is never null |
 | `error.code` | string | failure only; one of the error codes below |
 | `error.message` | string | failure only |
 | `error.hint` | string | failure only; omitted when empty |
@@ -64,7 +64,7 @@ Fields:
 `cmd/orbit/testdata/json/` pins real envelopes. For example `sync_failure.golden`:
 
 ```json
-{"schemaVersion":1,"ok":false,"error":{"code":"failed","message":"sync completed with 1 error(s)"}}
+{"schemaVersion":2,"ok":false,"error":{"code":"failed","message":"sync completed with 1 error(s)"}}
 ```
 
 ## Agent guidance
@@ -76,7 +76,7 @@ Fields:
 
 ## Stability
 
-- `schemaVersion` is `1`. `pkg/output` bumps it only for an incompatible change to the envelope shape.
+- `schemaVersion` is `2`. Version 2 changed list payloads from bare arrays to page objects and made `--page`/`--limit` apply in JSON mode. It shipped in one release per ADR-047 D8. `pkg/output` bumps it only for an incompatible change to the envelope shape.
 - The envelope fields, error codes and exit codes above are the contract. Renaming or removing one is an incompatible change.
 - Per-command `data` payloads have no separate version. Their keys are pinned by golden files in `cmd/orbit/testdata/json/` and by tests such as `TestBatch1JSONStability`, `TestIdentityJSONFailureEnvelope` and `TestConfigShowAndInit`. Regenerate goldens only for intended changes with `go test ./cmd/orbit ./pkg/render -update-render`.
 

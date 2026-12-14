@@ -70,7 +70,7 @@ func TestAssetsStatusJSON(t *testing.T) {
 		t.Fatalf("assets status --json: %v\nOutput: %s", err, out)
 	}
 	env := decodeEnvelope(t, out)
-	if env.SchemaVersion != 1 || !env.OK {
+	if env.SchemaVersion != 2 || !env.OK {
 		t.Fatalf("unexpected envelope: %+v", env)
 	}
 	var data struct {
@@ -106,7 +106,7 @@ func TestAssetsStatusJSONReportsMissing(t *testing.T) {
 		t.Fatal("expected missing assets to fail")
 	}
 	env := decodeEnvelope(t, out)
-	if env.SchemaVersion != 1 || env.OK {
+	if env.SchemaVersion != 2 || env.OK {
 		t.Fatalf("unexpected envelope: %+v", env)
 	}
 	if env.Error == nil || env.Error.Code != "failed" {
@@ -140,7 +140,7 @@ func TestAssetsPullJSONRestoresFile(t *testing.T) {
 		t.Fatalf("assets pull --json: %v\nOutput: %s", err, out)
 	}
 	env := decodeEnvelope(t, out)
-	if env.SchemaVersion != 1 || !env.OK {
+	if env.SchemaVersion != 2 || !env.OK {
 		t.Fatalf("unexpected envelope: %+v", env)
 	}
 	var data struct {
@@ -174,7 +174,7 @@ func TestAssetsPushJSONUploadsMissing(t *testing.T) {
 		t.Fatalf("assets push --json: %v\nOutput: %s", err, out)
 	}
 	env := decodeEnvelope(t, out)
-	if env.SchemaVersion != 1 || !env.OK {
+	if env.SchemaVersion != 2 || !env.OK {
 		t.Fatalf("unexpected envelope: %+v", env)
 	}
 	if store.Len() != 1 {

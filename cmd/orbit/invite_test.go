@@ -409,12 +409,15 @@ func TestInviteListCmd(t *testing.T) {
 	}
 
 	env := decodeEnvelope(t, buf.String())
-	var jsonRecords []invitedomain.InviteRecord
-	if err := json.Unmarshal(env.Data, &jsonRecords); err != nil {
+	var page struct {
+		Items []invitedomain.InviteRecord `json:"items"`
+		Total int                         `json:"total"`
+	}
+	if err := json.Unmarshal(env.Data, &page); err != nil {
 		t.Fatalf("failed to unmarshal JSON list output: %v\nOutput: %s", err, buf.String())
 	}
-	if len(jsonRecords) != 2 {
-		t.Fatalf("expected 2 JSON records, got %d", len(jsonRecords))
+	if len(page.Items) != 2 || page.Total != 2 {
+		t.Fatalf("expected 2 JSON records, got %+v", page)
 	}
 
 	// 5. Revoke one invite (Alex)
@@ -473,10 +476,12 @@ func TestInviteListCmd(t *testing.T) {
 	cmd.SetArgs([]string{"invite", "list", "--format", "json", "--store-file", storePath})
 	_ = cmd.Execute()
 	activeEnv := decodeEnvelope(t, buf.String())
-	var jsonActiveOnly []invitedomain.InviteRecord
-	_ = json.Unmarshal(activeEnv.Data, &jsonActiveOnly)
-	if len(jsonActiveOnly) != 1 {
-		t.Fatalf("expected 1 active JSON record, got %d", len(jsonActiveOnly))
+	var activePage struct {
+		Items []invitedomain.InviteRecord `json:"items"`
+	}
+	_ = json.Unmarshal(activeEnv.Data, &activePage)
+	if len(activePage.Items) != 1 {
+		t.Fatalf("expected 1 active JSON record, got %d", len(activePage.Items))
 	}
 
 	buf.Reset()
@@ -486,10 +491,12 @@ func TestInviteListCmd(t *testing.T) {
 	cmd.SetArgs([]string{"invite", "list", "--format", "json", "--all", "--store-file", storePath})
 	_ = cmd.Execute()
 	allEnv := decodeEnvelope(t, buf.String())
-	var jsonAll []invitedomain.InviteRecord
-	_ = json.Unmarshal(allEnv.Data, &jsonAll)
-	if len(jsonAll) != 2 {
-		t.Fatalf("expected 2 JSON records with --all, got %d", len(jsonAll))
+	var allPage struct {
+		Items []invitedomain.InviteRecord `json:"items"`
+	}
+	_ = json.Unmarshal(allEnv.Data, &allPage)
+	if len(allPage.Items) != 2 {
+		t.Fatalf("expected 2 JSON records with --all, got %d", len(allPage.Items))
 	}
 
 	// When all invites are revoked, default list shows friendly message

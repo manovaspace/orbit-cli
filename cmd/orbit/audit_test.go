@@ -99,8 +99,8 @@ func TestJSONSchemaVersion(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &envelope); err != nil {
 		t.Fatalf("decode envelope: %v\n%s", err, out)
 	}
-	if envelope.SchemaVersion != 1 {
-		t.Fatalf("schemaVersion = %d, want 1", envelope.SchemaVersion)
+	if envelope.SchemaVersion != 2 {
+		t.Fatalf("schemaVersion = %d, want 2", envelope.SchemaVersion)
 	}
 	if !envelope.OK {
 		t.Fatalf("envelope = %+v", envelope)
@@ -179,7 +179,7 @@ func TestAuditJSONFindingsCarryData(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &envelope); err != nil {
 		t.Fatalf("decode envelope: %v\n%s", err, out)
 	}
-	if envelope.OK || envelope.SchemaVersion != 1 || envelope.Data == nil {
+	if envelope.OK || envelope.SchemaVersion != 2 || envelope.Data == nil {
 		t.Fatalf("failure envelope = %+v", envelope)
 	}
 }

@@ -72,8 +72,13 @@ func TestStaffCommandsJSON(t *testing.T) {
 			t.Fatalf("staff list: %v\n%s", err, out)
 		}
 		env := decodeEnvelope(t, out)
-		var members []map[string]any
-		if err := json.Unmarshal(env.Data, &members); err != nil || len(members) != 1 {
+		var page struct {
+			Items []map[string]any `json:"items"`
+			Total int              `json:"total"`
+			Page  int              `json:"page"`
+			Limit int              `json:"limit"`
+		}
+		if err := json.Unmarshal(env.Data, &page); err != nil || len(page.Items) != 1 || page.Total != 1 || page.Page != 1 || page.Limit != 1 {
 			t.Fatalf("data = %s (err %v)", env.Data, err)
 		}
 	})
@@ -177,9 +182,12 @@ func TestInviteCommandsJSON(t *testing.T) {
 		if err != nil {
 			t.Fatalf("invite list: %v\n%s", err, out)
 		}
-		var records []map[string]any
-		if err := json.Unmarshal(decodeEnvelope(t, out).Data, &records); err != nil || len(records) != 1 {
-			t.Fatalf("records = %v (err %v)", records, err)
+		var page struct {
+			Items []map[string]any `json:"items"`
+			Total int              `json:"total"`
+		}
+		if err := json.Unmarshal(decodeEnvelope(t, out).Data, &page); err != nil || len(page.Items) != 1 || page.Total != 1 {
+			t.Fatalf("page = %+v (err %v)", page, err)
 		}
 	})
 
