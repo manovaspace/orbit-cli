@@ -94,3 +94,17 @@ func TestRedact(t *testing.T) {
 		t.Errorf("redacted = %q", got)
 	}
 }
+
+func TestRedactShortSecret(t *testing.T) {
+	got := Redact("connect with pw failed", []string{"pw", " ", ""})
+	if strings.Contains(got, "pw") || !strings.Contains(got, "<redacted>") {
+		t.Errorf("redacted = %q, want the short secret replaced", got)
+	}
+}
+
+func TestRedactLongestSecretFirst(t *testing.T) {
+	got := Redact("value abcdef and abc end", []string{"abc", "abcdef"})
+	if got != "value <redacted> and <redacted> end" {
+		t.Errorf("redacted = %q, want both values replaced without partial damage", got)
+	}
+}
