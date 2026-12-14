@@ -27,7 +27,7 @@ func (f *Forge) run(ctx context.Context, args ...string) (runner.Result, error) 
 
 // ListOpen lists the repository's open pull requests.
 func (f *Forge) ListOpen(ctx context.Context, slug string) ([]application.PullRequest, error) {
-	res, err := f.run(ctx, "pr", "list", "-R", slug, "--state", "open", "--json", "number,title,headRefName,baseRefName,author,url")
+	res, err := f.run(ctx, "pr", "list", "-R", slug, "--state", "open", "--limit", "100", "--json", "number,title,headRefName,baseRefName,author,url")
 	if err != nil {
 		return nil, ghError(err, res)
 	}
@@ -177,6 +177,9 @@ func (f *Forge) CreatePR(ctx context.Context, slug, title, body, head, base stri
 		if number, parseErr := strconv.ParseInt(url[idx+1:], 10, 64); parseErr == nil {
 			created.Number = number
 		}
+	}
+	if created.Number == 0 {
+		return application.PullRequest{}, clierr.Tool("could not parse pull request number from " + strconv.Quote(url))
 	}
 	return created, nil
 }

@@ -11,8 +11,8 @@ import (
 
 // Repo identifies a repository on a forge.
 type Repo struct {
-	Owner string `json:"owner"`
-	Name  string `json:"name"`
+	Owner string
+	Name  string
 }
 
 // String renders the repository as "owner/name".
@@ -23,6 +23,21 @@ func (r Repo) String() string {
 // MarshalJSON renders a repository as the "owner/name" string.
 func (r Repo) MarshalJSON() ([]byte, error) {
 	return json.Marshal(r.String())
+}
+
+// UnmarshalJSON parses a repository from the "owner/name" string.
+func (r *Repo) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	owner, name, ok := strings.Cut(raw, "/")
+	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+		return fmt.Errorf("invalid repository %q: expected owner/name", raw)
+	}
+	r.Owner = owner
+	r.Name = name
+	return nil
 }
 
 // RepoInfo is a local checkout's view of its repository.

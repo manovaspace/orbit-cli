@@ -1,8 +1,12 @@
 package tester
 
 import (
+	"bytes"
 	"errors"
+	"strings"
 	"testing"
+
+	"github.com/manovaspace/orbit-cli/pkg/clierr"
 )
 
 type fakeFiles struct {
@@ -59,6 +63,30 @@ func TestCommandMissingIsUnverified(t *testing.T) {
 	_, _, err := New(&fakeFiles{files: map[string]string{}}).command("/repo")
 	if err == nil {
 		t.Fatal("expected an error")
+	}
+}
+
+func TestCommandMalformedPackageJSONIsUnverified(t *testing.T) {
+	_, _, err := New(&fakeFiles{files: map[string]string{"/repo/package.json": "{not-json"}}).command("/repo")
+	if err == nil {
+		t.Fatal("expected an error for malformed package.json")
+	}
+	if clierr.Code(err) != clierr.CodeUnverified {
+		t.Fatalf("code = %q, want unverified", clierr.Code(err))
+	}
+}
+
+func TestWriteRedactsShortURLPassword(t *testing.T) {
+	var buf bytes.Buffer
+	tst := &Tester{Files: &fakeFiles{}, Out: &buf}
+	tst.write("failed connecting to u:pw@h/db\n", map[string]string{
+		"TEST_DATABASE_URL": "postgres://u:pw@h/db",
+	})
+	if strings.Contains(buf.String(), ":pw@") {
+		t.Fatalf("output leaked short password: %q", buf.String())
+	}
+	if !strings.Contains(buf.String(), ":<redacted>@") {
+		t.Fatalf("output missing redaction marker: %q", buf.String())
 	}
 }
 

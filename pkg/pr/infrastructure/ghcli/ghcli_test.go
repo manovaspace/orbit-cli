@@ -171,7 +171,7 @@ func TestListOpenArgsAndParses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListOpen: %v", err)
 	}
-	want := []string{"pr", "list", "-R", "manovaspace/orbit-test", "--state", "open", "--json", "number,title,headRefName,baseRefName,author,url"}
+	want := []string{"pr", "list", "-R", "manovaspace/orbit-test", "--state", "open", "--limit", "100", "--json", "number,title,headRefName,baseRefName,author,url"}
 	if got := fake.Calls()[0].Args; !reflect.DeepEqual(got, want) {
 		t.Errorf("args = %v, want %v", got, want)
 	}
@@ -287,5 +287,17 @@ func TestHasFileOtherFailureIsError(t *testing.T) {
 	}
 	if ok {
 		t.Error("HasFile = true alongside an error")
+	}
+}
+
+func TestCreatePRRejectsMissingNumber(t *testing.T) {
+	for _, out := range []string{"", "https://github.com/manovaspace/orbit-test/pulls\n"} {
+		fake := &runnertest.Fake{}
+		fake.On("gh pr create", runner.Result{Stdout: out}, nil)
+
+		_, err := New(fake).CreatePR(context.Background(), testRepo, "title", "", "head", "main")
+		if err == nil || clierr.Code(err) != clierr.CodeTool {
+			t.Fatalf("CreatePR(%q) err = %v, want tool error", out, err)
+		}
 	}
 }

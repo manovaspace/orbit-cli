@@ -6,12 +6,14 @@ package localdev
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/manovaspace/orbit-cli/pkg/clierr"
 	"github.com/manovaspace/orbit-cli/pkg/env"
+	envdomain "github.com/manovaspace/orbit-cli/pkg/env/domain"
 	"github.com/manovaspace/orbit-cli/pkg/release/application"
 	releasedomain "github.com/manovaspace/orbit-cli/pkg/release/domain"
 	"github.com/manovaspace/orbit-cli/pkg/runner"
@@ -20,14 +22,16 @@ import (
 // Local resolves the dev service URLs for one repository and creates the
 // throwaway database through psql on PATH.
 type Local struct {
-	Root   string
-	Runner runner.Runner
-	Files  application.Files
+	Root      string
+	Runner    runner.Runner
+	EnvRunner runner.EnvRunner
+	Files     application.Files
 }
 
 // New builds a Local.
 func New(root string, r runner.Runner, files application.Files) *Local {
-	return &Local{Root: root, Runner: r, Files: files}
+	envRunner, _ := r.(runner.EnvRunner)
+	return &Local{Root: root, Runner: r, EnvRunner: envRunner, Files: files}
 }
 
 type settings struct {
@@ -122,18 +126,11 @@ func (l *Local) settings(repoDir string) settings {
 	for _, path := range l.schemaFiles(repoDir) {
 		loadSchemaDefaults(values, path)
 	}
-	for _, key := range []string{
-		"DATABASE_URL", "POSTGRES_URL", "DEV_DATABASE_URL", "TEST_DATABASE_URL",
-		"REDIS_URL", "TEST_REDIS_URL", "BUS_REDIS_URL",
-		"NATS_URL", "TEST_NATS_URL", "BUS_NATS_URL",
-	} {
-		setIfMissing(values, key, os.Getenv(key))
-	}
 
 	return settings{
-		databaseURL: pick(values, "DATABASE_URL", "POSTGRES_URL", "DEV_DATABASE_URL", "TEST_DATABASE_URL"),
-		redisURL:    pick(values, "TEST_REDIS_URL", "REDIS_URL", "BUS_REDIS_URL"),
-		natsURL:     pick(values, "TEST_NATS_URL", "NATS_URL", "BUS_NATS_URL"),
+		databaseURL: pickWithEnv(values, "DATABASE_URL", "POSTGRES_URL", "DEV_DATABASE_URL", "TEST_DATABASE_URL"),
+		redisURL:    pickWithEnv(values, "TEST_REDIS_URL", "REDIS_URL", "BUS_REDIS_URL"),
+		natsURL:     pickWithEnv(values, "TEST_NATS_URL", "NATS_URL", "BUS_NATS_URL"),
 	}
 }
 
@@ -159,8 +156,22 @@ func (l *Local) schemaFiles(repoDir string) []string {
 }
 
 func (l *Local) psql(ctx context.Context, cfg settings, args ...string) (runner.Result, error) {
-	full := append([]string{cfg.databaseURL}, args...)
-	res, err := l.Runner.Run(ctx, "", "psql", full...)
+	dsn, password, hasPassword, err := splitDatabasePassword(cfg.databaseURL)
+	if err != nil {
+		return runner.Result{}, err
+	}
+	full := append([]string{dsn}, args...)
+	var res runner.Result
+	if hasPassword {
+		if l.EnvRunner == nil {
+			return runner.Result{}, fmt.Errorf("psql requires an EnvRunner when database URL includes a password")
+		}
+		res, err = l.EnvRunner.RunEnv(ctx, "", []string{"PGPASSWORD=" + password}, "psql", full...)
+	} else if l.EnvRunner != nil {
+		res, err = l.EnvRunner.RunEnv(ctx, "", nil, "psql", full...)
+	} else {
+		res, err = l.Runner.Run(ctx, "", "psql", full...)
+	}
 	if err == nil {
 		return res, nil
 	}
@@ -176,7 +187,27 @@ func (l *Local) psql(ctx context.Context, cfg settings, args ...string) (runner.
 		}
 	}
 	secrets := []string{cfg.databaseURL, cfg.redisURL, cfg.natsURL}
-	return res, fmt.Errorf("%s", releasedomain.Redact(detail, secrets))
+	redacted := releasedomain.Redact(detail, secrets)
+	if hasPassword && password != "" {
+		redacted = strings.ReplaceAll(redacted, ":"+password+"@", ":<redacted>@")
+	}
+	return res, fmt.Errorf("%s", redacted)
+}
+
+func splitDatabasePassword(rawURL string) (string, string, bool, error) {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return "", "", false, fmt.Errorf("dev database URL is not a valid URL")
+	}
+	if parsed.User == nil {
+		return parsed.String(), "", false, nil
+	}
+	password, hasPassword := parsed.User.Password()
+	if !hasPassword {
+		return parsed.String(), "", false, nil
+	}
+	parsed.User = url.User(parsed.User.Username())
+	return parsed.String(), password, true, nil
 }
 
 func loadSchemaDefaults(values map[string]string, path string) {
@@ -196,33 +227,29 @@ func loadSchemaDefaults(values map[string]string, path string) {
 }
 
 func parseEnv(raw string) map[string]string {
+	if values, err := envdomain.ParseEnvContent(raw); err == nil {
+		return values
+	}
 	values := map[string]string{}
 	for _, line := range strings.Split(raw, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
+		parsed, err := envdomain.ParseEnvContent(line)
+		if err != nil {
 			continue
 		}
-		line = strings.TrimPrefix(line, "export ")
-		key, value, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
+		for key, value := range parsed {
+			values[key] = value
 		}
-		key = strings.TrimSpace(key)
-		if key == "" {
-			continue
-		}
-		values[key] = unquote(strings.TrimSpace(value))
 	}
 	return values
 }
 
-func unquote(value string) string {
-	if len(value) >= 2 {
-		if (value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'') {
-			return value[1 : len(value)-1]
+func pickWithEnv(values map[string]string, keys ...string) string {
+	for _, key := range keys {
+		if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+			return value
 		}
 	}
-	return value
+	return pick(values, keys...)
 }
 
 func setIfMissing(values map[string]string, key, value string) {

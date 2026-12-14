@@ -225,6 +225,44 @@ func TestRunnerStatusSurfacesUnreadablePool(t *testing.T) {
 	}
 }
 
+func TestRunnerStatusSurfacesVariableReadError(t *testing.T) {
+	commands := newFakeCommand()
+	commands.result["gh api orgs/manovaspace/actions/runners?per_page=100"] = onlineVPSRunners
+	commands.failure["gh variable get CI_RUNNER -R manovaspace/a --json value --jq .value"] = errors.New("HTTP 403")
+
+	_, err := newService(commands, newFakeFiles()).RunnerStatus(context.Background(), []string{"manovaspace/a"})
+	if err == nil {
+		t.Fatal("non-missing variable error must be surfaced")
+	}
+}
+
+func TestRunnerStatusEmptyReposReturnsCleanStatus(t *testing.T) {
+	commands := newFakeCommand()
+	status, err := newService(commands, newFakeFiles()).RunnerStatus(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("RunnerStatus: %v", err)
+	}
+	if len(status.Runners) != 0 || len(status.Vars) != 0 {
+		t.Fatalf("status = %+v, want empty", status)
+	}
+	if len(commands.calls) != 0 {
+		t.Fatalf("calls = %+v, want none", commands.calls)
+	}
+}
+
+func TestRunnerStatusRejectsMixedOrganizations(t *testing.T) {
+	err := func() error {
+		_, err := newService(newFakeCommand(), newFakeFiles()).RunnerStatus(context.Background(), []string{"manovaspace/a", "other/b"})
+		return err
+	}()
+	if err == nil {
+		t.Fatal("mixed owners must fail")
+	}
+	if got := clierr.ExitCode(err); got != clierr.ExitUsage {
+		t.Errorf("exit = %d, want usage", got)
+	}
+}
+
 func TestSyncSecretsUsesStdin(t *testing.T) {
 	keysDir := t.TempDir()
 	files := newFakeFiles()

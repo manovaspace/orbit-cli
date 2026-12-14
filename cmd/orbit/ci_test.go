@@ -212,3 +212,28 @@ func TestCISecretsSyncJSONUsesStdin(t *testing.T) {
 		t.Error("secret value leaked into argv")
 	}
 }
+
+func TestCIExpandHome(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		in   string
+		want string
+	}{
+		{in: "~", want: home},
+		{in: "~/.config/orbit/deploy-keys", want: filepath.Join(home, ".config/orbit/deploy-keys")},
+		{in: "~other/keys", want: "~other/keys"},
+		{in: "/tmp/keys", want: "/tmp/keys"},
+	}
+	for _, tc := range tests {
+		got, err := expandHome(tc.in)
+		if err != nil {
+			t.Fatalf("expandHome(%q): %v", tc.in, err)
+		}
+		if got != tc.want {
+			t.Errorf("expandHome(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

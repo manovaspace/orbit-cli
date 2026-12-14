@@ -134,4 +134,31 @@ func TestRepoStringAndJSON(t *testing.T) {
 	if string(data) != `"manovaspace/orbit-cli"` {
 		t.Errorf("marshalled repo = %s, want the owner/name string", data)
 	}
+
+	var decoded Repo
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatalf("unmarshal repo: %v", err)
+	}
+	if decoded != repo {
+		t.Errorf("unmarshalled repo = %+v, want %+v", decoded, repo)
+	}
+
+	for _, bad := range []string{`""`, `"noslash"`, `"a/b/c"`, `123`} {
+		var invalid Repo
+		if err := json.Unmarshal([]byte(bad), &invalid); err == nil {
+			t.Errorf("UnmarshalJSON(%s) succeeded, want error", bad)
+		}
+	}
+}
+
+func TestHasNonSecretScanCheck(t *testing.T) {
+	if HasNonSecretScanCheck(nil) {
+		t.Error("empty checks should be false")
+	}
+	if HasNonSecretScanCheck([]Check{{Name: "secret-scan", Bucket: "pass"}, {Name: "secret-scan / gitleaks", Bucket: "pass"}}) {
+		t.Error("secret-scan only should be false")
+	}
+	if !HasNonSecretScanCheck([]Check{{Name: "secret-scan", Bucket: "pass"}, {Name: "ci", Bucket: "pending"}}) {
+		t.Error("ci check should be true")
+	}
 }

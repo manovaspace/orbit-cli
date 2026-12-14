@@ -38,15 +38,20 @@ func TestGitHubSlug(t *testing.T) {
 }
 
 func TestParseSource(t *testing.T) {
-	source, err := ParseSource("# comment\n\nNPM_TOKEN=abc\nDEPLOY_SSH_KEY=\"key\"\n", "secrets.env")
+	source, err := ParseSource("# comment\n\nNPM_TOKEN=abc\nDEPLOY_SSH_KEY=\"key\"\nSINGLE='val'\nMISMATCH=\"val'\n", "secrets.env")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if source["NPM_TOKEN"] != "abc" || source["DEPLOY_SSH_KEY"] != `"key"` {
+	if source["NPM_TOKEN"] != "abc" || source["DEPLOY_SSH_KEY"] != "key" || source["SINGLE"] != "val" || source["MISMATCH"] != `"val'` {
 		t.Fatalf("source = %+v", source)
 	}
 	if _, err := ParseSource("not-a-pair\n", "secrets.env"); err == nil {
 		t.Fatal("invalid line accepted")
+	}
+	for _, bad := range []string{"=val\n", "  =val\n"} {
+		if _, err := ParseSource(bad, "secrets.env"); err == nil {
+			t.Fatalf("empty key %q accepted", bad)
+		}
 	}
 }
 

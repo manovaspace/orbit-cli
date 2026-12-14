@@ -143,7 +143,20 @@ func ParseSource(raw, path string) (map[string]string, error) {
 		if !ok {
 			return nil, fmt.Errorf("%s: line %q is not KEY=value", path, line)
 		}
-		source[strings.TrimSpace(name)] = strings.TrimSpace(value)
+		key := strings.TrimSpace(name)
+		if key == "" {
+			return nil, fmt.Errorf("%s: line %q has an empty key", path, line)
+		}
+		source[key] = stripMatchingQuotes(strings.TrimSpace(value))
 	}
 	return source, nil
+}
+
+func stripMatchingQuotes(value string) string {
+	if len(value) >= 2 {
+		if (value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'') {
+			return value[1 : len(value)-1]
+		}
+	}
+	return value
 }

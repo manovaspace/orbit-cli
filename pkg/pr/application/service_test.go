@@ -880,3 +880,84 @@ func TestDeliverFeaturePRWithNoChecksMergesWithoutWaitingForScan(t *testing.T) {
 		t.Errorf("expected one merge call, got: %v", forge.calls)
 	}
 }
+
+func TestWaitGateWaitsForCIWhenOnlySecretScanPresent(t *testing.T) {
+	scanOnly := []domain.Check{{Name: "secret-scan", Bucket: "pass"}}
+	withCI := []domain.Check{{Name: "secret-scan", Bucket: "pass"}, {Name: "ci", Bucket: "pass"}}
+	forge := &fakeForge{
+		head: "release-please--branches--main",
+		checks: [][]domain.Check{
+			scanOnly, scanOnly, scanOnly,
+			withCI, withCI,
+		},
+	}
+	svc, _ := newTestService(forge, newFakeGit())
+	svc.PollInterval = 10 * time.Second
+	svc.RegisterWindow = 60 * time.Second
+
+	opts := domain.MergeOptions{Wait: true, WaitTimeout: 2 * time.Minute}
+	if _, err := svc.Merge(context.Background(), ".", "7", domain.MethodMerge, opts); err != nil {
+		t.Fatalf("expected merge after CI registers, got: %v", err)
+	}
+	if forge.count("checks") != 5 {
+		t.Errorf("checks calls = %d, want 5", forge.count("checks"))
+	}
+	if forge.count("merge") != 1 {
+		t.Errorf("expected one merge call, got: %v", forge.calls)
+	}
+}
+
+func TestAllowNoChecksRespectsShorterWaitTimeout(t *testing.T) {
+	forge := &fakeForge{
+		head:   "release-please--branches--main",
+		checks: [][]domain.Check{{}},
+	}
+	svc, _ := newTestService(forge, newFakeGit())
+	svc.PollInterval = 10 * time.Second
+	svc.RegisterWindow = 60 * time.Second
+
+	opts := domain.MergeOptions{Wait: true, WaitTimeout: 30 * time.Second, AllowNoChecks: true}
+	if _, err := svc.Merge(context.Background(), ".", "7", domain.MethodMerge, opts); err != nil {
+		t.Fatalf("expected --allow-no-checks with 30s timeout to merge, got: %v", err)
+	}
+	if forge.count("merge") != 1 {
+		t.Errorf("expected one merge call, got: %v", forge.calls)
+	}
+}
+
+func TestGateRejectsNegativeWaitTimeout(t *testing.T) {
+	forge := &fakeForge{}
+	svc, _ := newTestService(forge, newFakeGit())
+
+	_, err := svc.Merge(context.Background(), ".", "7", domain.MethodMerge, domain.MergeOptions{WaitTimeout: -time.Second})
+	if err == nil || clierr.Code(err) != clierr.CodeUsage {
+		t.Fatalf("err = %v, want usage error", err)
+	}
+}
+
+func TestGateSleepIsCancellable(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	forge := &fakeForge{
+		checks: [][]domain.Check{{{Name: "ci", Bucket: "pending"}}},
+	}
+	svc, _ := newTestService(forge, newFakeGit())
+	svc.Sleep = func(time.Duration) { cancel() }
+
+	_, err := svc.Merge(ctx, ".", "7", domain.MethodMerge, domain.MergeOptions{Wait: true, WaitTimeout: time.Minute})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
+func TestMergeGatedPreservesCLIErrCode(t *testing.T) {
+	forge := &fakeForge{
+		checks:   [][]domain.Check{{{Name: "ci", Bucket: "pass"}}},
+		mergeErr: clierr.Network("dial tcp: connection refused"),
+	}
+	svc, _ := newTestService(forge, newFakeGit())
+
+	_, err := svc.Merge(context.Background(), ".", "7", domain.MethodMerge, mergeOptions())
+	if err == nil || clierr.ExitCode(err) != clierr.ExitNetwork {
+		t.Fatalf("err = %v (exit %d), want ExitNetwork", err, clierr.ExitCode(err))
+	}
+}

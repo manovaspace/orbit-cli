@@ -157,7 +157,7 @@ func (s *Service) mergeGated(ctx context.Context, repo domain.Repo, ref, label s
 		return err
 	}
 	if err := s.Forge.MergePR(ctx, repo, ref, method); err != nil {
-		return clierr.Wrap(err, clierr.Failed(fmt.Sprintf("failed to merge pull request %s on GitHub", label)))
+		return withMessage(err, fmt.Sprintf("failed to merge pull request %s on GitHub", label))
 	}
 	return nil
 }
@@ -312,12 +312,24 @@ func (s *Service) now() time.Time {
 	return s.Now()
 }
 
-func (s *Service) sleep(d time.Duration) {
-	if s.Sleep == nil {
-		time.Sleep(d)
-		return
+func (s *Service) sleep(ctx context.Context, d time.Duration) error {
+	if s.Sleep != nil {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+			s.Sleep(d)
+			return ctx.Err()
+		}
 	}
-	s.Sleep(d)
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 // withMessage prefixes msg while keeping the error's clierr code when it has

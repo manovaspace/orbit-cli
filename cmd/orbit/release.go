@@ -71,8 +71,9 @@ func newReleaseCmd() *cobra.Command {
 		Use:   "release",
 		Short: "Inspect and promote release pull requests and demo branches",
 		Long: "Watch the release-tier check of the bot release pull request, promote main to demo, " +
-			"and merge the release pull request. There is no long-lived release branch: changesets " +
-			"and release-please open one pull request into main per repository.",
+			"stage main into release, and merge the release pull request. Changesets and release-please " +
+			"open one release pull request into main per repository; repositories with a release branch " +
+			"stage main into release.",
 	}
 	cmd.PersistentFlags().StringVar(&manifestFlag, "manifest", "", "Path to workspace.yaml")
 
@@ -150,6 +151,11 @@ func newReleaseCheckCmd(manifestFlag *string) *cobra.Command {
 			if jsonFlag {
 				return writeReleaseResult(out, res, err)
 			}
+			p := render.NewPrinter(out)
+			renderReleaseCheck(p, res)
+			if renderErr := p.Err(); renderErr != nil {
+				return renderErr
+			}
 			return err
 		},
 	}
@@ -164,6 +170,7 @@ func newReleaseDemoCmd(manifestFlag *string) *cobra.Command {
 		jsonFlag   bool
 		override   string
 		methodFlag string
+		waitFlag   time.Duration
 	)
 	cmd := &cobra.Command{
 		Use:   "demo <repo>",
@@ -190,6 +197,8 @@ func newReleaseDemoCmd(manifestFlag *string) *cobra.Command {
 			res, err := newReleaseService(uiOut, *manifestFlag).Demo(cmd.Context(), args[0], method, prdomain.MergeOptions{
 				Override:    override,
 				OverrideSet: cmd.Flags().Changed("override"),
+				Wait:        true,
+				WaitTimeout: waitFlag,
 			})
 			if jsonFlag {
 				return writeReleaseResult(out, res, err)
@@ -198,7 +207,8 @@ func newReleaseDemoCmd(manifestFlag *string) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&override, "override", "", "Merge despite failing checks and record the reason as a PR comment")
-	cmd.Flags().StringVar(&methodFlag, "method", "merge", "Merge method (merge, squash, rebase, rebase-merge)")
+	cmd.Flags().StringVar(&methodFlag, "method", "merge", "Merge method (merge only)")
+	cmd.Flags().DurationVar(&waitFlag, "wait-timeout", releaseWaitTimeout, "Maximum time to wait for pending commit checks")
 	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Print the result as a JSON envelope")
 	return cmd
 }
@@ -236,6 +246,7 @@ func newReleaseProdCmd(manifestFlag *string) *cobra.Command {
 		override   string
 		allowNo    bool
 		methodFlag string
+		waitFlag   time.Duration
 	)
 	cmd := &cobra.Command{
 		Use:   "prod <repo> [tag]",
@@ -267,6 +278,8 @@ func newReleaseProdCmd(manifestFlag *string) *cobra.Command {
 				Override:      override,
 				OverrideSet:   cmd.Flags().Changed("override"),
 				AllowNoChecks: allowNo,
+				Wait:          true,
+				WaitTimeout:   waitFlag,
 			})
 			if jsonFlag {
 				return writeReleaseResult(out, res, err)
@@ -277,6 +290,7 @@ func newReleaseProdCmd(manifestFlag *string) *cobra.Command {
 	cmd.Flags().StringVar(&override, "override", "", "Merge despite failing checks and record the reason as a PR comment")
 	cmd.Flags().BoolVar(&allowNo, "allow-no-checks", false, "Allow a release or Renovate pull request that reports no checks to merge")
 	cmd.Flags().StringVar(&methodFlag, "method", "merge", "Merge method (merge, squash, rebase, rebase-merge)")
+	cmd.Flags().DurationVar(&waitFlag, "wait-timeout", releaseWaitTimeout, "Maximum time to wait for release checks")
 	cmd.Flags().BoolVar(&jsonFlag, "json", false, "Print the result as a JSON envelope")
 	return cmd
 }
@@ -288,7 +302,7 @@ func runReleaseProdTag(cmd *cobra.Command, out io.Writer, manifest, repo, tag st
 	if jsonFlag {
 		uiOut = io.Discard
 	}
-	for _, name := range []string{"override", "allow-no-checks", "method"} {
+	for _, name := range []string{"override", "allow-no-checks", "method", "wait-timeout"} {
 		if cmd.Flags().Changed(name) {
 			err := clierr.Usage("--" + name + " applies to 'release prod <repo>' without a tag")
 			if jsonFlag {
@@ -369,6 +383,38 @@ func renderReleaseStatus(p *render.Printer, result application.StatusResult) {
 			p.Line(render.StatusWarn, "unverified: "+message)
 		}
 	}
+}
+
+func renderReleaseCheck(p *render.Printer, result application.CheckOutput) {
+	p.Title(fmt.Sprintf("Release Check — %d repository(ies)", len(result.Results)))
+	if len(result.Results) == 0 {
+		p.Empty("repository with a release setup")
+		return
+	}
+	var passed, failed, unverified int
+	for _, res := range result.Results {
+		state := res.State
+		if state == "" {
+			state = "unverified"
+		}
+		if res.Error != "" {
+			if state == "fail" || state == "pending" {
+				failed++
+				p.Line(render.StatusFail, fmt.Sprintf("%s (%s): %s", res.Repo, state, res.Error))
+			} else {
+				unverified++
+				p.Line(render.StatusUnverified, fmt.Sprintf("%s (%s): %s", res.Repo, state, res.Error))
+			}
+			continue
+		}
+		passed++
+		p.Line(render.StatusOK, fmt.Sprintf("%s (%s)", res.Repo, state))
+	}
+	p.Summary(
+		render.SummaryPart{Status: render.StatusOK, Count: passed, Label: "passed"},
+		render.SummaryPart{Status: render.StatusFail, Count: failed, Label: "failed"},
+		render.SummaryPart{Status: render.StatusUnverified, Count: unverified, Label: "unverified"},
+	)
 }
 
 func shortReleaseSHA(sha string) string {

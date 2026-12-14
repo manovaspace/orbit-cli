@@ -1,4 +1,4 @@
-Watch the release-tier check of the bot release pull request, promote main to demo, and merge the release pull request. There is no long-lived release branch: changesets and release-please open one pull request into main per repository.
+Watch the release-tier check of the bot release pull request, promote main to demo, stage main into release, and merge the release pull request. Changesets and release-please open one release pull request into main per repository; repositories with a release branch stage main into release.
 
 Usage:
   orbit release [command]

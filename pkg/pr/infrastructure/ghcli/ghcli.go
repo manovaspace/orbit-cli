@@ -41,6 +41,9 @@ func (f *Forge) CreatePR(ctx context.Context, repo domain.Repo, title, body, hea
 			created.Number = number
 		}
 	}
+	if created.Number == 0 {
+		return domain.PullRequest{}, clierr.Tool("could not parse pull request number from " + strconv.Quote(url))
+	}
 	return created, nil
 }
 
@@ -145,7 +148,7 @@ func (f *Forge) Comment(ctx context.Context, repo domain.Repo, ref, body string)
 
 // ListOpen lists the repository's open pull requests.
 func (f *Forge) ListOpen(ctx context.Context, repo domain.Repo) ([]domain.PullRequest, error) {
-	res, err := f.run(ctx, "pr", "list", "-R", repo.String(), "--state", "open", "--json", "number,title,headRefName,baseRefName,author,url")
+	res, err := f.run(ctx, "pr", "list", "-R", repo.String(), "--state", "open", "--limit", "100", "--json", "number,title,headRefName,baseRefName,author,url")
 	if err != nil {
 		return nil, ghError(err, res)
 	}

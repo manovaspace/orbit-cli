@@ -193,12 +193,15 @@ func defaultCISecretsSource() string {
 }
 
 func expandHome(path string) (string, error) {
-	if !strings.HasPrefix(path, "~") {
+	if path != "~" && !strings.HasPrefix(path, "~/") {
 		return path, nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(home, strings.TrimPrefix(path, "~")), nil
+	if path == "~" {
+		return home, nil
+	}
+	return filepath.Join(home, strings.TrimPrefix(path, "~/")), nil
 }
