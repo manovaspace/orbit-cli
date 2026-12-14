@@ -13,11 +13,12 @@ orbit release prod <repo> [tag] [flags]
 ### Options
 
 ```
-      --allow-no-checks   Allow a release or Renovate pull request that reports no checks to merge
-  -h, --help              help for prod
-      --json              Print the result as a JSON envelope
-      --method string     Merge method (merge, squash, rebase, rebase-merge) (default "merge")
-      --override string   Merge despite failing checks and record the reason as a PR comment
+      --allow-no-checks         Allow a release or Renovate pull request that reports no checks to merge
+  -h, --help                    help for prod
+      --json                    Print the result as a JSON envelope
+      --method string           Merge method (merge, squash, rebase, rebase-merge) (default "merge")
+      --override string         Merge despite failing checks and record the reason as a PR comment
+      --wait-timeout duration   Maximum time to wait for release checks (default 20m0s)
 ```
 
 ### Options inherited from parent commands

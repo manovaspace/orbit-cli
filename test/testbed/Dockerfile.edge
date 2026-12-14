@@ -5,10 +5,6 @@ WORKDIR /src
 
 RUN apk add --no-cache git ca-certificates
 
-# Stub orbit-notifications if not present in build context to satisfy go.mod replace directive
-RUN mkdir -p /orbit-notifications && \
-    printf 'module github.com/manovaspace/orbit-notifications\n\ngo 1.26.0\n' > /orbit-notifications/go.mod
-
 # Cache Go modules
 COPY go.mod go.sum ./
 RUN go mod download

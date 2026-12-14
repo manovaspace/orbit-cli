@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra/doc"
 )
@@ -105,5 +106,87 @@ func TestDocInvalidFormatDoesNotCreateOutputDir(t *testing.T) {
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Fatalf("output directory %s created before format validation: %v", target, err)
+	}
+}
+
+func TestDocTreeParity(t *testing.T) {
+	t.Setenv("SOURCE_DATE_EPOCH", "")
+	t.Setenv("ORBIT_SKIP_HOSTGATE", "1")
+	t.Setenv("HOME", "/home/orbit-test")
+	t.Setenv("COLUMNS", "100")
+	t.Setenv("NO_COLOR", "1")
+
+	mdDir := t.TempDir()
+	if err := doc.GenMarkdownTree(newRootCmd(), mdDir); err != nil {
+		t.Fatalf("GenMarkdownTree: %v", err)
+	}
+	assertDirParity(t, mdDir, filepath.Join("..", "..", "docs", "cli"), map[string]bool{"man": true})
+
+	manDir := t.TempDir()
+	publicationDate := time.Date(2026, time.August, 31, 0, 0, 0, 0, time.UTC)
+	header := &doc.GenManHeader{
+		Title:   "ORBIT",
+		Section: "1",
+		Source:  "Orbit Developer Platform",
+		Manual:  "Orbit Platform Manual",
+		Date:    &publicationDate,
+	}
+	if err := doc.GenManTree(newRootCmd(), header, manDir); err != nil {
+		t.Fatalf("GenManTree: %v", err)
+	}
+	assertDirParity(t, manDir, filepath.Join("..", "..", "docs", "cli", "man"), nil)
+}
+
+func assertDirParity(t *testing.T, generatedDir, checkedInDir string, allowedDirs map[string]bool) {
+	t.Helper()
+
+	genEntries, err := os.ReadDir(generatedDir)
+	if err != nil {
+		t.Fatalf("ReadDir(%s): %v", generatedDir, err)
+	}
+	checkedEntries, err := os.ReadDir(checkedInDir)
+	if err != nil {
+		t.Fatalf("ReadDir(%s): %v", checkedInDir, err)
+	}
+
+	genFiles := make(map[string]struct{}, len(genEntries))
+	for _, entry := range genEntries {
+		if entry.IsDir() {
+			t.Fatalf("unexpected generated directory %s in %s", entry.Name(), generatedDir)
+		}
+		genFiles[entry.Name()] = struct{}{}
+	}
+
+	checkedFiles := make(map[string]struct{}, len(checkedEntries))
+	for _, entry := range checkedEntries {
+		if entry.IsDir() {
+			if allowedDirs[entry.Name()] {
+				continue
+			}
+			t.Fatalf("unexpected directory %s in %s", entry.Name(), checkedInDir)
+		}
+		name := entry.Name()
+		checkedFiles[name] = struct{}{}
+		if _, ok := genFiles[name]; !ok {
+			t.Errorf("stale or orphaned doc file in %s: %s", checkedInDir, name)
+		}
+	}
+
+	for name := range genFiles {
+		if _, ok := checkedFiles[name]; !ok {
+			t.Errorf("missing checked-in doc file in %s: %s", checkedInDir, name)
+			continue
+		}
+		want, err := os.ReadFile(filepath.Join(generatedDir, name))
+		if err != nil {
+			t.Fatalf("read generated %s: %v", name, err)
+		}
+		got, err := os.ReadFile(filepath.Join(checkedInDir, name))
+		if err != nil {
+			t.Fatalf("read checked-in %s: %v", name, err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("doc file %s/%s is out of sync with generated output (regenerate with `orbit doc`)", checkedInDir, name)
+		}
 	}
 }

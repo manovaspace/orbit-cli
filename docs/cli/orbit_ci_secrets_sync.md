@@ -12,7 +12,7 @@ orbit ci secrets sync [repo] [flags]
   -h, --help              help for sync
       --json              Print the result as a JSON envelope
       --keys-dir string   Directory holding per-repo DEPLOY_SSH_KEY files (default "~/.config/orbit/deploy-keys")
-      --source string     KEY=value file with secret values (chmod 600) (default "/home/opmc/.config/orbit/ci-secrets.env")
+      --source string     KEY=value file with secret values (chmod 600) (default "/home/orbit-test/.config/orbit/ci-secrets.env")
 ```
 
 ### Options inherited from parent commands

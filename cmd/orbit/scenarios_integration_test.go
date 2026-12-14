@@ -323,6 +323,8 @@ func setupMockHTTPHandler(state *mockServerState) http.Handler {
 
 	reservedUIDs := map[string]bool{
 		"admin":          true,
+		"keycloak-bind":  true,
+		"stalwart-bind":  true,
 		"verdaccio-bind": true,
 		"verdaccio-ci":   true,
 	}

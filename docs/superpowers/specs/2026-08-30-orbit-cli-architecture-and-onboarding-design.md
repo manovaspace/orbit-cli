@@ -22,7 +22,7 @@ This specification defines the unified architecture, onboarding pipeline, securi
 
 ## 2. Dual-Binary Repository Architecture
 
-`orbit-cli` adheres to a dual-binary architecture within [`orbit/orbit-cli`](file:///home/opmc/Dev/Manova/orbit/orbit-cli):
+`orbit-cli` adheres to a dual-binary architecture within `orbit/orbit-cli` (repository root `.`):
 
 ```
 orbit/orbit-cli/
