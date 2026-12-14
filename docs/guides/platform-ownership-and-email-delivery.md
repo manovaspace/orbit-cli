@@ -16,6 +16,7 @@ Treat sections below as the **intended** `orbit-server` design. As of this writi
 | Topic | What the code does |
 | --- | --- |
 | Default URL `https://orbit.manova.space` | Caddy → **`manova-orbit-server:10015`** for `/install.sh` and owner OTP; `orbit-api-gateway:10120` is retired from duplicate ownership routes |
+| `https://api.manova.space` | Caddy → **`orbit-api-gateway`** (auth REST + OpenAPI only; no ownership, claim, or installer routes) |
 | `orbit-server` scope | Slim edge daemon serving `/install.sh`, `/healthz`, and owner OTP challenge/verify. `/claim` and `/api/v1/dev/onboard/rollback` are retired. |
 | `orbit admin init` after verify | Generates a **new** local secret; does not import the server fingerprint |
 | `orbit admin status` / `rotate-secret` / `verify` | Local vault only (`verify` is hermetic; it does not call the API) |
@@ -311,6 +312,9 @@ Validates the provided 6-digit OTP code against the active challenge for the ema
 |---|---|---|
 | `/healthz` or `/health` | `GET` | Server liveness probe |
 | `/install.sh` | `GET` | Workstation `orbit` installer script |
+| `/api/v1/admin/challenge` | `POST` | Request an owner OTP challenge (Stalwart SMTP) |
+| `/api/v1/admin/verify` | `POST` | Verify an owner OTP code |
+| `/api/v1/admin/grants` | `POST` / `GET` | Create or list admin grants (master secret required) |
 
 > [!NOTE]
 > Legacy `/v1/onboard/claim`, `/api/v1/onboard/claim`, and `/api/v1/dev/onboard/rollback` routes are retired.
