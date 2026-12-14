@@ -1,8 +1,10 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/manovaspace/orbit-cli/pkg/clierr"
@@ -82,6 +84,42 @@ func TestExecCancelledContext(t *testing.T) {
 	}
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("error %v does not wrap context.Canceled", err)
+	}
+}
+
+func TestExecRunWithIOStreamsAndStdin(t *testing.T) {
+	var stdout bytes.Buffer
+	res, err := Exec{}.RunWithIO(context.Background(), "", IOSpec{
+		Stdin:  strings.NewReader("payload"),
+		Stdout: &stdout,
+	}, "sh", "-c", "cat; printf side >&2")
+	if err != nil {
+		t.Fatalf("RunWithIO: %v", err)
+	}
+	if stdout.String() != "payload" {
+		t.Errorf("streamed stdout = %q, want the stdin payload echoed live", stdout.String())
+	}
+	if res.Stdout != "" {
+		t.Errorf("buffered Stdout = %q, want empty when a writer is supplied", res.Stdout)
+	}
+	if res.Stderr != "side" {
+		t.Errorf("buffered Stderr = %q, want %q", res.Stderr, "side")
+	}
+	if res.ExitCode != 0 {
+		t.Errorf("ExitCode = %d, want 0", res.ExitCode)
+	}
+}
+
+func TestExecRunWithIOMissingBinary(t *testing.T) {
+	res, err := Exec{}.RunWithIO(context.Background(), "", IOSpec{}, "orbit-no-such-command")
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if res.ExitCode != -1 {
+		t.Errorf("ExitCode = %d, want -1 for a process that never started", res.ExitCode)
+	}
+	if clierr.Code(err) != clierr.CodeTool {
+		t.Errorf("code = %q, want %q", clierr.Code(err), clierr.CodeTool)
 	}
 }
 

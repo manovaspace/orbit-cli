@@ -58,7 +58,7 @@ func TestRunForwardsStderrAndError(t *testing.T) {
 }
 
 func TestStreamMissingBinaryIsToolError(t *testing.T) {
-	err := New(&runnertest.Fake{}, new(bytes.Buffer), new(bytes.Buffer)).Stream(context.Background(), t.TempDir(), "orbit-no-such-command")
+	err := New(runner.Exec{}, new(bytes.Buffer), new(bytes.Buffer)).Stream(context.Background(), t.TempDir(), "orbit-no-such-command")
 	if err == nil {
 		t.Fatal("expected an error")
 	}
@@ -73,11 +73,25 @@ func TestStreamMissingBinaryIsToolError(t *testing.T) {
 func TestStreamPropagatesCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := New(&runnertest.Fake{}, new(bytes.Buffer), new(bytes.Buffer)).Stream(ctx, t.TempDir(), "sh", "-c", "sleep 5")
+	err := New(runner.Exec{}, new(bytes.Buffer), new(bytes.Buffer)).Stream(ctx, t.TempDir(), "sh", "-c", "sleep 5")
 	if err == nil {
 		t.Fatal("expected an error")
 	}
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("expected context cancellation, got %v", err)
+	}
+}
+
+func TestStreamDelegatesToIORunner(t *testing.T) {
+	fake := &runnertest.Fake{}
+	fake.On("docker compose logs", runner.Result{ExitCode: 0}, nil)
+	var out bytes.Buffer
+	err := New(fake, &out, new(bytes.Buffer)).Stream(context.Background(), "/repo", "docker", "compose", "logs", "-f")
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	calls := fake.Calls()
+	if len(calls) != 1 || calls[0].Name != "docker" || calls[0].Dir != "/repo" {
+		t.Fatalf("calls = %+v, want one docker call in /repo", calls)
 	}
 }

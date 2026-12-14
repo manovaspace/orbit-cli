@@ -4,12 +4,9 @@ package infracli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
-	"strings"
 
 	"github.com/manovaspace/orbit-cli/pkg/clierr"
 	"github.com/manovaspace/orbit-cli/pkg/runner"
@@ -40,29 +37,17 @@ func (c *Commands) Run(ctx context.Context, dir, name string, args ...string) er
 	return err
 }
 
-// Stream attaches the process to the terminal. runner.Runner buffers output,
-// which would hide an unbounded stream (logs -f), so this path uses os/exec.
+// Stream attaches the process to the terminal through runner.IORunner, so
+// an unbounded stream (logs -f) stays live instead of buffering.
 func (c *Commands) Stream(ctx context.Context, dir, name string, args ...string) error {
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = dir
-	cmd.Stdin = c.Stdin
-	cmd.Stdout = c.Out
-	cmd.Stderr = c.ErrOut
-	cmd.Env = os.Environ()
-
-	line := strings.Join(append([]string{name}, args...), " ")
-	runErr := cmd.Run()
-	if runErr == nil {
-		return nil
+	ioRunner, ok := c.Runner.(runner.IORunner)
+	if !ok {
+		return clierr.Tool(fmt.Sprintf("cannot stream %s: runner lacks stream support", name))
 	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return fmt.Errorf("%s: %w", line, ctxErr)
-	}
-	if errors.Is(runErr, exec.ErrNotFound) {
-		return clierr.Wrap(runErr, clierr.Tool(fmt.Sprintf("cannot run %s", name)))
-	}
-	if cmd.ProcessState != nil {
-		return clierr.Wrap(runErr, clierr.Tool(fmt.Sprintf("%s exited with code %d", line, cmd.ProcessState.ExitCode())))
-	}
-	return clierr.Wrap(runErr, clierr.Tool(fmt.Sprintf("cannot run %s", line)))
+	_, err := ioRunner.RunWithIO(ctx, dir, runner.IOSpec{
+		Stdin:  c.Stdin,
+		Stdout: c.Out,
+		Stderr: c.ErrOut,
+	}, name, args...)
+	return err
 }
