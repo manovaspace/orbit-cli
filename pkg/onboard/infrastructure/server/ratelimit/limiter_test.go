@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -218,5 +220,88 @@ func TestLimiter_Prune(t *testing.T) {
 	cutoff := time.Now().UTC().Add(time.Minute)
 	if err := l.Prune(ctx, cutoff); err != nil {
 		t.Fatalf("Prune failed: %v", err)
+	}
+}
+
+func TestLimiter_TrustedProxy_CFConnectingIP_Disabled(t *testing.T) {
+	l := ratelimit.NewLimiter(nil, ratelimit.LimiterOptions{
+		TrustedProxies:          []string{"127.0.0.1/32", "10.0.0.0/8"},
+		DisableCloudflareHeader: true,
+	})
+
+	req := httptest.NewRequest("POST", "/api/v1/onboard/claim", nil)
+	req.RemoteAddr = "127.0.0.1:41234"
+	req.Header.Set("CF-Connecting-IP", "203.0.113.88")
+	req.Header.Set("X-Forwarded-For", "198.51.100.77, 10.0.0.2")
+
+	ip := l.ExtractClientIP(req)
+	if ip != "198.51.100.77" {
+		t.Fatalf("expected CF-Connecting-IP to be ignored and XFF 198.51.100.77 used, got: %s", ip)
+	}
+}
+
+func TestLimiter_AllowKey_SQLiteConcurrentAtomicity(t *testing.T) {
+	db := sqlite.NewTestDB(t)
+	l := ratelimit.NewLimiter(db.RateLimits(), ratelimit.LimiterOptions{})
+	ctx := context.Background()
+
+	const workers = 20
+	const limit = 3
+
+	var allowedCount atomic.Int32
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			allowed, _, err := l.AllowKey(ctx, "203.0.113.42", "/api/v1/admin/verify", limit, time.Minute)
+			if err != nil {
+				t.Errorf("AllowKey error: %v", err)
+				return
+			}
+			if allowed {
+				allowedCount.Add(1)
+			}
+		}()
+	}
+
+	close(start)
+	wg.Wait()
+
+	if got := allowedCount.Load(); got != limit {
+		t.Fatalf("expected exactly %d concurrent requests allowed, got %d", limit, got)
+	}
+}
+
+func TestLimiter_OpportunisticPrune_SQLite(t *testing.T) {
+	db := sqlite.NewTestDB(t)
+	store := db.RateLimits()
+	ctx := context.Background()
+
+	oldTS := time.Now().UTC().Add(-10 * time.Minute)
+	if err := store.RecordEvent(ctx, "stale-user", "/stale", oldTS); err != nil {
+		t.Fatalf("RecordEvent failed: %v", err)
+	}
+
+	l := ratelimit.NewLimiter(store, ratelimit.LimiterOptions{
+		DefaultWindow: time.Minute,
+		PruneInterval: 5 * time.Millisecond,
+	})
+
+	time.Sleep(10 * time.Millisecond)
+	allowed, _, err := l.AllowKey(ctx, "active-user", "/active", 5, time.Minute)
+	if err != nil || !allowed {
+		t.Fatalf("AllowKey failed: allowed=%v err=%v", allowed, err)
+	}
+
+	count, err := store.CountEventsSince(ctx, "stale-user", "/stale", oldTS.Add(-time.Second))
+	if err != nil {
+		t.Fatalf("CountEventsSince failed: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("expected stale event to be opportunistically pruned, got count=%d", count)
 	}
 }

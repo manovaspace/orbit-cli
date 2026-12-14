@@ -1,11 +1,13 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,10 +20,24 @@ func TestNewClient_OptionsAndDefaults(t *testing.T) {
 		t.Fatalf("expected default baseURL http://localhost:8080, got %s", c1.BaseURL())
 	}
 
-	// Custom URL without scheme and trailing slash
+	// Custom URL without scheme and trailing slash defaults to https:// for non-loopback
 	c2 := NewClient("api.orbit.dev:9000/")
-	if c2.BaseURL() != "http://api.orbit.dev:9000" {
-		t.Fatalf("expected baseURL http://api.orbit.dev:9000, got %s", c2.BaseURL())
+	if c2.BaseURL() != "https://api.orbit.dev:9000" {
+		t.Fatalf("expected baseURL https://api.orbit.dev:9000, got %s", c2.BaseURL())
+	}
+
+	// Loopback hosts without scheme keep http://
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"localhost:8080/", "http://localhost:8080"},
+		{"127.0.0.1:9000", "http://127.0.0.1:9000"},
+		{"[::1]:8080/", "http://[::1]:8080"},
+	} {
+		if got := NewClient(tc.in).BaseURL(); got != tc.want {
+			t.Fatalf("NewClient(%q).BaseURL() = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 
 	// Options
@@ -55,8 +71,12 @@ func TestNewClient_OptionsAndDefaults(t *testing.T) {
 
 	// SetBaseURL
 	c3.SetBaseURL("new-host:8081/")
-	if c3.BaseURL() != "http://new-host:8081" {
-		t.Fatalf("expected http://new-host:8081, got %s", c3.BaseURL())
+	if c3.BaseURL() != "https://new-host:8081" {
+		t.Fatalf("expected https://new-host:8081, got %s", c3.BaseURL())
+	}
+	c3.SetBaseURL("localhost:8081/")
+	if c3.BaseURL() != "http://localhost:8081" {
+		t.Fatalf("expected http://localhost:8081, got %s", c3.BaseURL())
 	}
 }
 
@@ -564,4 +584,62 @@ func TestClient_ErrorDecoding(t *testing.T) {
 			t.Fatalf("unexpected API error: %+v", apiErr)
 		}
 	})
+}
+
+func TestClient_PostWithoutIdempotencyKeyDoesNotRetryOn503(t *testing.T) {
+	var attempts int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&attempts, 1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"unavailable"}`))
+	}))
+	defer server.Close()
+
+	cli := NewClient(server.URL, WithRetry(3, 5*time.Millisecond))
+	_, err := cli.InitiateOwnerChallenge(context.Background(), "admin@manova.space")
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	if got := atomic.LoadInt32(&attempts); got != 1 {
+		t.Fatalf("expected 1 attempt for non-idempotent POST, got %d", got)
+	}
+}
+
+func TestClient_ClaimTokenWithIdempotencyKeyRetriesOn503(t *testing.T) {
+	var attempts int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&attempts, 1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(ClaimResponse{Status: "success"})
+	}))
+	defer server.Close()
+
+	cli := NewClient(server.URL, WithRetry(2, 5*time.Millisecond))
+	resp, err := cli.ClaimToken(context.Background(), ClaimRequest{
+		InviteToken:        "inv-1",
+		MachineFingerprint: "fp-1",
+	})
+	if err != nil {
+		t.Fatalf("expected retry success, got %v", err)
+	}
+	if resp.Status != "success" || atomic.LoadInt32(&attempts) != 2 {
+		t.Fatalf("unexpected resp=%+v attempts=%d", resp, atomic.LoadInt32(&attempts))
+	}
+}
+
+func TestClient_OversizedResponseRejected(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(bytes.Repeat([]byte("a"), maxResponseBytes+1))
+	}))
+	defer server.Close()
+
+	cli := NewClient(server.URL, WithRetry(2, 5*time.Millisecond))
+	err := cli.Health(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "exceeds maximum allowed size") {
+		t.Fatalf("expected oversized response error, got %v", err)
+	}
 }

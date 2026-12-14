@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -207,5 +208,57 @@ func TestStaffUpdateReturnsServerRecordUnchanged(t *testing.T) {
 	}
 	if member.UID != "alirezaopmc" {
 		t.Fatalf("member = %+v", member)
+	}
+}
+
+func TestStaffClientBaseURLNormalization(t *testing.T) {
+	if got := NewStaffClient("staff.example.com", "s").baseURL; got != "https://staff.example.com" {
+		t.Fatalf("remote baseURL = %q", got)
+	}
+	if got := NewStaffClient("localhost:8080/", "s").baseURL; got != "http://localhost:8080" {
+		t.Fatalf("loopback baseURL = %q", got)
+	}
+}
+
+func TestStaffClientRejectsInvalidUIDAndEscapes(t *testing.T) {
+	c := NewStaffClient("https://staff.example.com", "secret")
+	for _, bad := range []string{"", "   ", "../admin", "a/b", `a\b`, "a?b=1", "a#frag", "a..b", "a\x00b"} {
+		if _, err := c.Get(context.Background(), bad); err == nil {
+			t.Fatalf("Get(%q) expected error, got nil", bad)
+		}
+		if _, err := c.Update(context.Background(), bad, StaffUpdateInput{}); err == nil {
+			t.Fatalf("Update(%q) expected error, got nil", bad)
+		}
+		if err := c.Disable(context.Background(), bad); err == nil {
+			t.Fatalf("Disable(%q) expected error, got nil", bad)
+		}
+		if err := c.Enable(context.Background(), bad); err == nil {
+			t.Fatalf("Enable(%q) expected error, got nil", bad)
+		}
+		if err := c.Delete(context.Background(), bad); err == nil {
+			t.Fatalf("Delete(%q) expected error, got nil", bad)
+		}
+		if _, err := c.ResetPassword(context.Background(), bad, true, false); err == nil {
+			t.Fatalf("ResetPassword(%q) expected error, got nil", bad)
+		}
+	}
+
+	p, err := staffPath("alice dev")
+	if err != nil || p != "/api/v1/staff/alice%20dev" {
+		t.Fatalf("staffPath(\"alice dev\") = %q, %v", p, err)
+	}
+}
+
+func TestStaffClientOversizedResponseRejected(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(strings.Repeat("x", maxResponseBytes+1)))
+	}))
+	defer srv.Close()
+
+	c := NewStaffClient(srv.URL, "secret")
+	_, err := c.List(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "exceeds maximum allowed size") {
+		t.Fatalf("expected oversized response error, got %v", err)
 	}
 }

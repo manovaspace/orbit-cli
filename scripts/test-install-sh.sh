@@ -48,6 +48,7 @@ mkdir -p "$HOME_A"
 out_a="$(
   HOME="$HOME_A" \
   ORBIT_INSTALL_DIR="$DIR_A" \
+  ORBIT_INSTALL_ALLOW_INSECURE_BASE_URL=1 \
   ORBIT_RELEASE_BASE_URL="file://${RELEASE_DIR}" \
   ORBIT_INSTALL_UNAME_S=Linux \
   ORBIT_INSTALL_UNAME_M=x86_64 \
@@ -72,6 +73,7 @@ set +e
 err_b="$(
   HOME="$HOME_B" \
   ORBIT_INSTALL_DIR="$DIR_B" \
+  ORBIT_INSTALL_ALLOW_INSECURE_BASE_URL=1 \
   ORBIT_RELEASE_BASE_URL="file://${BAD_RELEASE_DIR}" \
   ORBIT_INSTALL_UNAME_S=Linux \
   ORBIT_INSTALL_UNAME_M=x86_64 \
@@ -94,6 +96,7 @@ mkdir -p "$HOME_C"
 out_c="$(
   HOME="$HOME_C" \
   ORBIT_INSTALL_DIR="$DIR_C" \
+  ORBIT_INSTALL_ALLOW_INSECURE_BASE_URL=1 \
   ORBIT_RELEASE_BASE_URL="file://${RELEASE_DIR}" \
   ORBIT_INSTALL_UNAME_S=Linux \
   ORBIT_INSTALL_UNAME_M=x86_64 \
@@ -115,6 +118,7 @@ set +e
 err_d="$(
   HOME="$HOME_D" \
   ORBIT_INSTALL_DIR="$DIR_D" \
+  ORBIT_INSTALL_ALLOW_INSECURE_BASE_URL=1 \
   ORBIT_RELEASE_BASE_URL="file://${RELEASE_DIR}" \
   ORBIT_INSTALL_UNAME_S=Linux \
   ORBIT_INSTALL_UNAME_M=aarch64 \
@@ -134,6 +138,7 @@ mkdir -p "$HOME_E"
 out_e="$(
   HOME="$HOME_E" \
   ORBIT_INSTALL_DIR="$DIR_E" \
+  ORBIT_INSTALL_ALLOW_INSECURE_BASE_URL=1 \
   ORBIT_RELEASE_BASE_URL="file://${RELEASE_DIR}" \
   ORBIT_INSTALL_UNAME_S=Darwin \
   ORBIT_INSTALL_UNAME_M=arm64 \
@@ -167,6 +172,7 @@ out_f="$(
   PATH="$WGET_BIN" \
   HOME="$HOME_F" \
   ORBIT_INSTALL_DIR="$DIR_F" \
+  ORBIT_INSTALL_ALLOW_INSECURE_BASE_URL=1 \
   ORBIT_RELEASE_BASE_URL="file://${RELEASE_DIR}" \
   ORBIT_INSTALL_UNAME_S=Linux \
   ORBIT_INSTALL_UNAME_M=x86_64 \
@@ -199,6 +205,7 @@ err_g="$(
   PATH="${ROOT_BIN}:${PATH}" \
   HOME="$HOME_G" \
   ORBIT_INSTALL_DIR="$DIR_G" \
+  ORBIT_INSTALL_ALLOW_INSECURE_BASE_URL=1 \
   ORBIT_RELEASE_BASE_URL="file://${RELEASE_DIR}" \
   ORBIT_INSTALL_UNAME_S=Linux \
   ORBIT_INSTALL_UNAME_M=x86_64 \
@@ -215,6 +222,7 @@ out_g2="$(
   PATH="${ROOT_BIN}:${PATH}" \
   HOME="$HOME_G" \
   ORBIT_INSTALL_DIR="$DIR_G" \
+  ORBIT_INSTALL_ALLOW_INSECURE_BASE_URL=1 \
   ORBIT_RELEASE_BASE_URL="file://${RELEASE_DIR}" \
   ORBIT_INSTALL_UNAME_S=Linux \
   ORBIT_INSTALL_UNAME_M=x86_64 \
@@ -226,3 +234,138 @@ if [ "$out_g2" = "fake-orbit version" ]; then
 else
   fail "ORBIT_ALLOW_ROOT=1 got: ${out_g2}"
 fi
+
+# (h) Reject http:// and file:// ORBIT_RELEASE_BASE_URL without opt-in, and reject non-loopback http:// even with opt-in
+HOME_H="${WORK_DIR}/case-h/home"
+DIR_H="${WORK_DIR}/case-h/bin"
+mkdir -p "$HOME_H"
+
+for bad_url in "file://${RELEASE_DIR}" "http://127.0.0.1:8080/rel" "http://localhost:8080/rel" "http://example.com/rel"; do
+  set +e
+  err_h="$(
+    HOME="$HOME_H" \
+    ORBIT_INSTALL_DIR="$DIR_H" \
+    ORBIT_RELEASE_BASE_URL="$bad_url" \
+    ORBIT_INSTALL_UNAME_S=Linux \
+    ORBIT_INSTALL_UNAME_M=x86_64 \
+    bash "$INSTALL_SH" </dev/null 2>&1
+  )"
+  rc_h=$?
+  set -e
+  if [ "$rc_h" -ne 1 ]; then
+    fail "expected exit 1 for ${bad_url} without opt-in, got ${rc_h} (${err_h})"
+  fi
+done
+
+set +e
+err_h2="$(
+  HOME="$HOME_H" \
+  ORBIT_INSTALL_DIR="$DIR_H" \
+  ORBIT_INSTALL_ALLOW_INSECURE_BASE_URL=1 \
+  ORBIT_RELEASE_BASE_URL="http://example.com/rel" \
+  ORBIT_INSTALL_UNAME_S=Linux \
+  ORBIT_INSTALL_UNAME_M=x86_64 \
+  bash "$INSTALL_SH" </dev/null 2>&1
+)"
+rc_h2=$?
+set -e
+if [ "$rc_h2" -ne 1 ]; then
+  fail "expected exit 1 for non-loopback http:// even with opt-in, got ${rc_h2} (${err_h2})"
+fi
+
+set +e
+err_h3="$(
+  HOME="$HOME_H" \
+  ORBIT_INSTALL_DIR="$DIR_H" \
+  ORBIT_INSTALL_ALLOW_INSECURE_BASE_URL=1 \
+  ORBIT_RELEASE_BASE_URL="http://localhost.evil.com/rel" \
+  ORBIT_INSTALL_UNAME_S=Linux \
+  ORBIT_INSTALL_UNAME_M=x86_64 \
+  bash "$INSTALL_SH" </dev/null 2>&1
+)"
+rc_h3=$?
+set -e
+if [ "$rc_h3" -ne 1 ]; then
+  fail "expected exit 1 for http://localhost.evil.com even with opt-in, got ${rc_h3} (${err_h3})"
+fi
+pass "rejects http:// and file:// without opt-in and non-loopback http:// with opt-in"
+
+# (i) Reject invalid SemVer ORBIT_VERSION
+HOME_I="${WORK_DIR}/case-i/home"
+DIR_I="${WORK_DIR}/case-i/bin"
+mkdir -p "$HOME_I"
+
+for bad_ver in "../evil" "0.23.0" "v1.2" "v1.2.3/../../foo" "v1.2.3;id"; do
+  set +e
+  err_i="$(
+    HOME="$HOME_I" \
+    ORBIT_INSTALL_DIR="$DIR_I" \
+    ORBIT_INSTALL_ALLOW_INSECURE_BASE_URL=1 \
+    ORBIT_RELEASE_BASE_URL="file://${RELEASE_DIR}" \
+    ORBIT_VERSION="$bad_ver" \
+    ORBIT_INSTALL_UNAME_S=Linux \
+    ORBIT_INSTALL_UNAME_M=x86_64 \
+    bash "$INSTALL_SH" </dev/null 2>&1
+  )"
+  rc_i=$?
+  set -e
+  if [ "$rc_i" -ne 1 ]; then
+    fail "expected exit 1 for invalid ORBIT_VERSION=${bad_ver}, got ${rc_i} (${err_i})"
+  fi
+done
+pass "rejects invalid SemVer ORBIT_VERSION"
+
+# (j) Fail closed on GitHub release version lookup failure and invalid LATEST_TAG (no silent v0.23.0 fallback)
+FAIL_CURL_BIN="${WORK_DIR}/fail-curl-bin"
+mkdir -p "$FAIL_CURL_BIN"
+for tool in awk bash cat chmod cp cut env grep head id ln mkdir mktemp mv rm sh sha256sum shasum uname; do
+  if tool_path="$(command -v "$tool" 2>/dev/null)"; then
+    ln -sf "$tool_path" "${FAIL_CURL_BIN}/${tool}"
+  fi
+done
+cat > "${FAIL_CURL_BIN}/curl" <<'EOF'
+#!/usr/bin/env sh
+exit 22
+EOF
+chmod 755 "${FAIL_CURL_BIN}/curl"
+
+HOME_J="${WORK_DIR}/case-j/home"
+DIR_J="${WORK_DIR}/case-j/bin"
+mkdir -p "$HOME_J"
+set +e
+err_j="$(
+  PATH="$FAIL_CURL_BIN" \
+  HOME="$HOME_J" \
+  ORBIT_INSTALL_DIR="$DIR_J" \
+  ORBIT_INSTALL_UNAME_S=Linux \
+  ORBIT_INSTALL_UNAME_M=x86_64 \
+  bash "$INSTALL_SH" </dev/null 2>&1
+)"
+rc_j=$?
+set -e
+if [ "$rc_j" -ne 1 ]; then
+  fail "expected exit 1 on failed GitHub API lookup, got ${rc_j} (${err_j})"
+fi
+echo "$err_j" | grep -q "Failed to determine latest Orbit release version" || fail "missing lookup failure message: ${err_j}"
+
+cat > "${FAIL_CURL_BIN}/curl" <<'EOF'
+#!/usr/bin/env sh
+printf '{"tag_name": "../bad-tag"}\n'
+EOF
+chmod 755 "${FAIL_CURL_BIN}/curl"
+set +e
+err_j2="$(
+  PATH="$FAIL_CURL_BIN" \
+  HOME="$HOME_J" \
+  ORBIT_INSTALL_DIR="$DIR_J" \
+  ORBIT_INSTALL_UNAME_S=Linux \
+  ORBIT_INSTALL_UNAME_M=x86_64 \
+  bash "$INSTALL_SH" </dev/null 2>&1
+)"
+rc_j2=$?
+set -e
+if [ "$rc_j2" -ne 1 ]; then
+  fail "expected exit 1 on invalid LATEST_TAG, got ${rc_j2} (${err_j2})"
+fi
+echo "$err_j2" | grep -q "Invalid Orbit version" || fail "missing invalid version message: ${err_j2}"
+pass "fails closed on GitHub release lookup failure and invalid LATEST_TAG"

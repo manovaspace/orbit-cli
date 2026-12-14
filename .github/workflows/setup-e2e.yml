@@ -93,7 +93,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.SETUP_E2E_TOKEN }}
         run: |
-          ORBIT_RELEASE_BASE_URL="file:///tmp/orbit-rel" bash install.sh -y -- setup --yes --projects falak --workspace "$HOME/Dev/Manova"
+          ORBIT_INSTALL_ALLOW_INSECURE_BASE_URL=1 ORBIT_RELEASE_BASE_URL="file:///tmp/orbit-rel" bash install.sh -y -- setup --yes --projects falak --workspace "$HOME/Dev/Manova"
 
       - name: Verify setup
         env:

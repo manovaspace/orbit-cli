@@ -26,19 +26,27 @@ var DefaultTrustedCIDRs = []string{
 
 // LimiterOptions configures trusted proxy subnets and default rate limit behavior.
 type LimiterOptions struct {
-	TrustedProxies []string      // CIDR blocks or single IPs (defaults to DefaultTrustedCIDRs if empty)
-	DefaultLimit   int           // Default maximum requests per window
-	DefaultWindow  time.Duration // Default sliding window duration
+	TrustedProxies          []string      // CIDR blocks or single IPs (defaults to DefaultTrustedCIDRs if empty)
+	DisableCloudflareHeader bool          // When true, ignore CF-Connecting-IP even from trusted proxies
+	DefaultLimit            int           // Default maximum requests per window
+	DefaultWindow           time.Duration // Default sliding window duration
+	PruneInterval           time.Duration // Interval between opportunistic prunes of expired events (default 5m)
 }
 
 // Limiter provides sliding-window rate limiting with hardened reverse proxy IP extraction.
 type Limiter struct {
-	store         domain.RateLimitStore
-	trustedNets   []*net.IPNet
-	defaultLimit  int
-	defaultWindow time.Duration
-	memMu         sync.Mutex
-	memEvents     map[string][]time.Time
+	store           domain.RateLimitStore
+	trustedNets     []*net.IPNet
+	trustCloudflare bool
+	defaultLimit    int
+	defaultWindow   time.Duration
+	pruneInterval   time.Duration
+	storeMu         sync.Mutex
+	pruneMu         sync.Mutex
+	lastPrune       time.Time
+	maxWindow       time.Duration
+	memMu           sync.Mutex
+	memEvents       map[string][]time.Time
 }
 
 // NewLimiter initializes a Limiter backed by an optional domain.RateLimitStore.
@@ -52,13 +60,21 @@ func NewLimiter(store domain.RateLimitStore, opts LimiterOptions) *Limiter {
 	if defaultWindow <= 0 {
 		defaultWindow = time.Minute
 	}
+	pruneInterval := opts.PruneInterval
+	if pruneInterval <= 0 {
+		pruneInterval = 5 * time.Minute
+	}
 
 	return &Limiter{
-		store:         store,
-		trustedNets:   parseCIDRs(opts.TrustedProxies),
-		defaultLimit:  defaultLimit,
-		defaultWindow: defaultWindow,
-		memEvents:     make(map[string][]time.Time),
+		store:           store,
+		trustedNets:     parseCIDRs(opts.TrustedProxies),
+		trustCloudflare: !opts.DisableCloudflareHeader,
+		defaultLimit:    defaultLimit,
+		defaultWindow:   defaultWindow,
+		pruneInterval:   pruneInterval,
+		lastPrune:       time.Now().UTC(),
+		maxWindow:       defaultWindow,
+		memEvents:       make(map[string][]time.Time),
 	}
 }
 
@@ -127,10 +143,12 @@ func (l *Limiter) ExtractClientIP(r *http.Request) string {
 		return remoteIP.String()
 	}
 
-	// 1. Cloudflare CF-Connecting-IP header (trusted edge injection)
-	if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
-		if parsed := net.ParseIP(cfIP); parsed != nil {
-			return parsed.String()
+	// 1. Cloudflare CF-Connecting-IP header (explicit opt-in only)
+	if l.trustCloudflare {
+		if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
+			if parsed := net.ParseIP(cfIP); parsed != nil {
+				return parsed.String()
+			}
 		}
 	}
 
@@ -196,19 +214,31 @@ func (l *Limiter) AllowKey(ctx context.Context, key, route string, limit int, wi
 	}
 
 	now := time.Now().UTC()
+	pruneCutoff, doPrune := l.checkPrune(now, window)
 
 	// Persistent store path
 	if l.store != nil {
+		l.storeMu.Lock()
 		since := now.Add(-window)
 		count, err := l.store.CountEventsSince(ctx, key, route, since)
 		if err != nil {
+			l.storeMu.Unlock()
 			return false, 0, fmt.Errorf("rate limit store query failed: %w", err)
 		}
 		if count >= limit {
+			l.storeMu.Unlock()
+			if doPrune {
+				_ = l.store.PruneEventsOlderThan(ctx, pruneCutoff)
+			}
 			return false, window, nil
 		}
 		if err := l.store.RecordEvent(ctx, key, route, now); err != nil {
+			l.storeMu.Unlock()
 			return false, 0, fmt.Errorf("rate limit store record failed: %w", err)
+		}
+		l.storeMu.Unlock()
+		if doPrune {
+			_ = l.store.PruneEventsOlderThan(ctx, pruneCutoff)
 		}
 		return true, 0, nil
 	}
@@ -216,6 +246,10 @@ func (l *Limiter) AllowKey(ctx context.Context, key, route string, limit int, wi
 	// In-memory sliding window path
 	l.memMu.Lock()
 	defer l.memMu.Unlock()
+
+	if doPrune {
+		l.pruneMemoryLocked(pruneCutoff)
+	}
 
 	memKey := route + ":" + key
 	cutoff := now.Add(-window)
@@ -254,15 +288,23 @@ func (l *Limiter) Allow(ip string) (bool, time.Duration) {
 	return allowed, retryAfter
 }
 
-// Prune removes expired events older than the cutoff timestamp.
-func (l *Limiter) Prune(ctx context.Context, cutoff time.Time) error {
-	if l.store != nil {
-		return l.store.PruneEventsOlderThan(ctx, cutoff)
+// checkPrune tracks the largest observed window and reports when an opportunistic
+// prune should run.
+func (l *Limiter) checkPrune(now time.Time, window time.Duration) (time.Time, bool) {
+	l.pruneMu.Lock()
+	defer l.pruneMu.Unlock()
+
+	if window > l.maxWindow {
+		l.maxWindow = window
 	}
+	if l.pruneInterval <= 0 || now.Sub(l.lastPrune) < l.pruneInterval {
+		return time.Time{}, false
+	}
+	l.lastPrune = now
+	return now.Add(-l.maxWindow), true
+}
 
-	l.memMu.Lock()
-	defer l.memMu.Unlock()
-
+func (l *Limiter) pruneMemoryLocked(cutoff time.Time) {
 	for k, timestamps := range l.memEvents {
 		var valid []time.Time
 		for _, t := range timestamps {
@@ -276,6 +318,17 @@ func (l *Limiter) Prune(ctx context.Context, cutoff time.Time) error {
 			l.memEvents[k] = valid
 		}
 	}
+}
+
+// Prune removes expired events older than the cutoff timestamp.
+func (l *Limiter) Prune(ctx context.Context, cutoff time.Time) error {
+	if l.store != nil {
+		return l.store.PruneEventsOlderThan(ctx, cutoff)
+	}
+
+	l.memMu.Lock()
+	defer l.memMu.Unlock()
+	l.pruneMemoryLocked(cutoff)
 	return nil
 }
 
