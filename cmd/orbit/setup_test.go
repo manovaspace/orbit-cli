@@ -142,7 +142,7 @@ func TestSetupFlagsPersistToMachineFile(t *testing.T) {
 	fx := newSetupFixture(t, "system")
 
 	_, _, err := runCmd(t, newSetupCmd(), "",
-		"--projects", "a,b", "--services", "container", "--git-protocol", "ssh",
+		"--projects", "a,b", "--services", "external", "--git-protocol", "ssh",
 		"--workspace", fx.root, "--yes")
 	if err != nil {
 		t.Fatalf("setup: %v", err)
@@ -151,7 +151,7 @@ func TestSetupFlagsPersistToMachineFile(t *testing.T) {
 	if err != nil || !existed {
 		t.Fatalf("LoadMachine existed=%v err=%v", existed, err)
 	}
-	if strings.Join(m.Projects, ",") != "a,b" || m.Services != "container" || m.GitProtocol != "ssh" || m.Workspace != fx.root {
+	if strings.Join(m.Projects, ",") != "a,b" || m.Services != "external" || m.GitProtocol != "ssh" || m.Workspace != fx.root {
 		t.Fatalf("machine = %+v", m)
 	}
 	if len(fx.ran) != 1 || fx.ran[0] != "system" {
@@ -397,7 +397,7 @@ func TestSetupFlagsSaveBeforeHandbookFailure(t *testing.T) {
 	}
 	defaultParts = func() []engine.Part { return []engine.Part{failPart{name: "handbook"}} }
 
-	_, _, err := runCmd(t, newSetupCmd(), "", "--projects", "a", "--services", "container", "--workspace", fx.root, "--yes")
+	_, _, err := runCmd(t, newSetupCmd(), "", "--projects", "a", "--services", "external", "--workspace", fx.root, "--yes")
 	if err == nil {
 		t.Fatal("setup succeeded with a failing handbook phase")
 	}
@@ -406,7 +406,7 @@ func TestSetupFlagsSaveBeforeHandbookFailure(t *testing.T) {
 		t.Fatalf("machine file existed=%v err=%v", existed, loadErr)
 	}
 	// Projects wait for the manifest, so the --projects value is not saved here.
-	if len(m.Projects) != 0 || m.Services != "container" {
+	if len(m.Projects) != 0 || m.Services != "external" {
 		t.Fatalf("machine = %+v, want the other flags saved and no projects", m)
 	}
 }
@@ -444,7 +444,7 @@ func TestSetupProjectsWaitForManifest(t *testing.T) {
 	}
 	defaultParts = func() []engine.Part { return []engine.Part{manifestWritePart{path: manifestPath, content: content}} }
 
-	_, _, err = runCmd(t, newSetupCmd(), "", "--projects", "bogus", "--services", "container", "--workspace", fx.root, "--yes")
+	_, _, err = runCmd(t, newSetupCmd(), "", "--projects", "bogus", "--services", "external", "--workspace", fx.root, "--yes")
 	if clierr.Code(err) != clierr.CodeUsage {
 		t.Fatalf("err = %v, want usage error for unknown project", err)
 	}
@@ -455,7 +455,7 @@ func TestSetupProjectsWaitForManifest(t *testing.T) {
 	if len(m.Projects) != 0 {
 		t.Fatalf("machine projects = %v, want none saved before the manifest exists", m.Projects)
 	}
-	if m.Services != "container" {
+	if m.Services != "external" {
 		t.Fatalf("machine = %+v, want the other flags saved", m)
 	}
 }

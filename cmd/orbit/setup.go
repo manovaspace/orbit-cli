@@ -194,7 +194,7 @@ Run 'o doctor' to check the setup without changing anything.`,
 // bindSetupFlags registers the o setup flags on cmd.
 func bindSetupFlags(cmd *cobra.Command, f *setupFlags) {
 	cmd.Flags().StringSliceVar(&f.projects, "projects", nil, "Projects to set up, comma-separated; replaces the saved list")
-	cmd.Flags().StringVar(&f.services, "services", "", "Local services: native, container or external (saved)")
+	cmd.Flags().StringVar(&f.services, "services", "", "Local services: native or external (saved)")
 	cmd.Flags().StringVar(&f.gitProtocol, "git-protocol", "", "Git protocol for clones: https or ssh (saved)")
 	cmd.Flags().StringVar(&f.workspace, "workspace", "", "Workspace directory, absolute or ~/ (saved)")
 	cmd.Flags().BoolVar(&f.plan, "plan", false, "Show what would change; change nothing and save nothing")

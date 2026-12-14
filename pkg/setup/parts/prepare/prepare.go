@@ -5,7 +5,8 @@
 // commands run only when one of its databases was just created. Every command runs with sh -c in
 // the repository, with the KEY=VALUE pairs of its written env files added. Progress is kept in
 // $XDG_STATE_HOME/orbit/prepare.json. With services: external, migrate and seed are skipped for
-// repositories that declare Postgres databases.
+// repositories that declare Postgres databases, unless the repository sets external_migrate: true
+// in its orbit.yaml to opt in.
 package prepare
 
 import (
@@ -138,7 +139,7 @@ func planRepo(ctx context.Context, s *engine.State, target manifest.RepoTarget, 
 		}
 	}
 
-	shared := s.Machine.Services == externalMode && rs.Services.Postgres != nil
+	shared := s.Machine.Services == externalMode && rs.Services.Postgres != nil && !rs.ExternalMigrate
 	if shared {
 		plan.Actions = append(plan.Actions, repoActions...)
 		if len(rs.Migrate) > 0 || len(rs.Seed) > 0 {
@@ -146,7 +147,7 @@ func planRepo(ctx context.Context, s *engine.State, target manifest.RepoTarget, 
 				Part:     partName,
 				Subject:  repo,
 				Message:  fmt.Sprintf("%s: migrations not run against shared databases (services: %s)", repo, externalMode),
-				Fix:      "run migrations against your own database by hand, or set services: native in machine.yaml",
+				Fix:      "set external_migrate: true in orbit.yaml to opt in, or set services: native in machine.yaml",
 				Severity: engine.SeverityWarn,
 			})
 		}

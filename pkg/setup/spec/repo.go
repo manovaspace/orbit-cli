@@ -27,6 +27,10 @@ type RepoSpec struct {
 	Migrate    []string     `yaml:"migrate" json:"migrate"`
 	Seed       []string     `yaml:"seed" json:"seed"`
 	Env        []EnvOutput  `yaml:"env" json:"env"`
+	// ExternalMigrate opts this repo into migrate and seed runs under
+	// services: external. Without it, prepare skips both against shared
+	// external databases.
+	ExternalMigrate bool `yaml:"external_migrate" json:"external_migrate"`
 }
 
 // ServicesSpec lists the local services a repo needs.

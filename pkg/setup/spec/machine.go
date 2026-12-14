@@ -110,9 +110,9 @@ func SaveMachine(path string, m Machine) error {
 // Validate checks the enumerated fields and that the workspace is absolute after ~ expansion.
 func (m Machine) Validate() error {
 	switch m.Services {
-	case "native", "container", "external":
+	case "native", "external":
 	default:
-		return clierr.Usage(fmt.Sprintf("services %q is invalid: want native, container or external", m.Services))
+		return clierr.Usage(fmt.Sprintf("services %q is invalid: want native or external", m.Services))
 	}
 	switch m.GitProtocol {
 	case "https", "ssh":
