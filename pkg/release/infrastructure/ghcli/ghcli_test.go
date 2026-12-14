@@ -142,3 +142,21 @@ func TestCommitChecksFallsBackToStatusWhenConclusionEmpty(t *testing.T) {
 		t.Errorf("bucket = %q", got)
 	}
 }
+
+func TestListOpenLimitAndCreatePRRejectsZero(t *testing.T) {
+	fake := &runnertest.Fake{}
+	fake.On("gh pr list", runner.Result{Stdout: `[]`}, nil)
+	if _, err := New(fake).ListOpen(context.Background(), testSlug); err != nil {
+		t.Fatalf("ListOpen: %v", err)
+	}
+	want := []string{"pr", "list", "-R", testSlug, "--state", "open", "--limit", "100", "--json", "number,title,headRefName,baseRefName,author,url"}
+	if got := fake.Calls()[0].Args; !reflect.DeepEqual(got, want) {
+		t.Errorf("args = %v, want %v", got, want)
+	}
+
+	fake2 := &runnertest.Fake{}
+	fake2.On("gh pr create", runner.Result{Stdout: "https://github.com/manovaspace/orbit-cli/pulls\n"}, nil)
+	if _, err := New(fake2).CreatePR(context.Background(), testSlug, "title", "", "main", "demo"); err == nil {
+		t.Fatal("expected error for missing PR number")
+	}
+}

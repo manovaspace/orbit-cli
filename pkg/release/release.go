@@ -19,12 +19,16 @@ import (
 // commands go through r.
 func NewService(root, manifestPath string, r runner.Runner, out io.Writer, ui application.UI) *application.Service {
 	files := workspacefs.New()
+	local := localdev.New(root, r, files)
+	if envRunner, ok := r.(runner.EnvRunner); ok {
+		local.EnvRunner = envRunner
+	}
 	return &application.Service{
 		Workspace:    manifestrepos.New(),
 		Files:        files,
 		Git:          gitcli.New(r),
 		Forge:        ghcli.New(r),
-		Local:        localdev.New(root, r, files),
+		Local:        local,
 		Tester:       &tester.Tester{Files: files, Out: out},
 		Out:          out,
 		Root:         root,

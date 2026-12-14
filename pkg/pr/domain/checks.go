@@ -65,6 +65,18 @@ func HasPassingSecretScan(checks []Check) bool {
 	return false
 }
 
+// HasNonSecretScanCheck reports whether at least one check is not the secret
+// scan. Used by check-wait loops when CI is required so a fast secret-scan
+// completion does not end polling before CI registers its checks.
+func HasNonSecretScanCheck(checks []Check) bool {
+	for _, c := range checks {
+		if !IsSecretScan(c.Name) {
+			return true
+		}
+	}
+	return false
+}
+
 // EvaluateChecks decides whether a pull request may merge. Failed or cancelled
 // checks are refused first, then pending checks, then unknown check states.
 // With requireCI, an empty list is refused and at least one passing check that

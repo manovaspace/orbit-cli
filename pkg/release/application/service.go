@@ -49,6 +49,9 @@ func (s *Service) Status(ctx context.Context, selector string) (StatusResult, er
 // Check watches the release-tier check of every selected repository, or runs
 // the tier locally against the existing dev services with --local.
 func (s *Service) Check(ctx context.Context, selector string, local bool, opts prdomain.MergeOptions) (CheckOutput, error) {
+	if !local && opts.WaitTimeout < 0 {
+		return CheckOutput{}, clierr.Usage("--wait-timeout must not be negative")
+	}
 	repos, err := s.selectRepos(selector, true)
 	if err != nil {
 		return CheckOutput{}, err
@@ -58,7 +61,12 @@ func (s *Service) Check(ctx context.Context, selector string, local bool, opts p
 	}
 
 	result := CheckOutput{Results: make([]CheckResult, 0, len(repos))}
-	var failed, unverified int
+	var (
+		failed            int
+		unverified        int
+		firstFailedErr    error
+		firstNonFailedErr error
+	)
 	for _, repo := range repos {
 		var (
 			checked CheckResult
@@ -69,19 +77,42 @@ func (s *Service) Check(ctx context.Context, selector string, local bool, opts p
 		} else {
 			checked, err = s.checkRemote(ctx, repo, opts)
 		}
+		if err != nil {
+			checked.Error = err.Error()
+		}
 		result.Results = append(result.Results, checked)
 		switch clierr.ExitCode(err) {
 		case clierr.ExitOK:
 		case clierr.ExitFailed:
 			failed++
+			if firstFailedErr == nil {
+				firstFailedErr = err
+			}
 		default:
 			unverified++
+			if firstNonFailedErr == nil {
+				firstNonFailedErr = err
+			}
 		}
 	}
 	if failed > 0 {
+		if len(repos) == 1 && firstFailedErr != nil {
+			return result, firstFailedErr
+		}
 		return result, clierr.Failed(fmt.Sprintf("release check failed for %d repository(ies)", failed))
 	}
 	if unverified > 0 {
+		if len(repos) == 1 && firstNonFailedErr != nil {
+			return result, firstNonFailedErr
+		}
+		if firstNonFailedErr != nil && clierr.ExitCode(firstNonFailedErr) != clierr.ExitUnverified {
+			return result, &clierr.Error{
+				Code:    clierr.Code(firstNonFailedErr),
+				Exit:    clierr.ExitCode(firstNonFailedErr),
+				Message: fmt.Sprintf("release check could not verify %d repository(ies)", unverified),
+				Err:     firstNonFailedErr,
+			}
+		}
 		return result, clierr.Unverified(fmt.Sprintf("release check could not verify %d repository(ies)", unverified))
 	}
 	return result, nil
@@ -99,6 +130,12 @@ func (s *Service) Demo(ctx context.Context, selector string, method prdomain.Met
 	}
 	if opts.OverrideSet && strings.TrimSpace(opts.Override) == "" {
 		return DemoResult{}, clierr.Usage("--override requires a non-empty reason")
+	}
+	if method == "" {
+		method = prdomain.MethodMerge
+	}
+	if method != prdomain.MethodMerge {
+		return DemoResult{}, clierr.Usage("demo promotion requires --method merge")
 	}
 
 	mainSHA, exists, err := s.Forge.BranchSHA(ctx, repo.Slug, releasedomain.MainBranch)
@@ -131,8 +168,14 @@ func (s *Service) Demo(ctx context.Context, selector string, method prdomain.Met
 		return result, nil
 	}
 
-	checks, err := s.Forge.CommitChecks(ctx, repo.Slug, mainSHA)
+	checks, err := s.waitForChecksWith(ctx, shortSHA(mainSHA), false, opts, func(ctx context.Context) ([]prdomain.Check, error) {
+		return s.Forge.CommitChecks(ctx, repo.Slug, mainSHA)
+	})
 	if err != nil {
+		var c *clierr.Error
+		if errors.As(err, &c) {
+			return result, withMessage(err, "demo refused: could not read the checks of "+shortSHA(mainSHA))
+		}
 		return result, clierr.Unverified("demo refused: could not read the checks of " + shortSHA(mainSHA) + ": " + err.Error())
 	}
 	// The main commit only carries the secret scan now (CI runs on release
@@ -143,29 +186,43 @@ func (s *Service) Demo(ctx context.Context, selector string, method prdomain.Met
 		return result, clierr.Failed("demo refused: " + evaluation.Reason + " (use --override \"reason\" to merge anyway)")
 	}
 
-	fmt.Fprintf(s.out(), "%s Opening a pull request from %s to %s...\n",
-		s.icon(s.UI.Arrow), s.bold(releasedomain.MainBranch), s.bold(releasedomain.DemoBranch))
-	created, err := s.Forge.CreatePR(ctx, repo.Slug,
-		fmt.Sprintf("chore: promote %s to %s", releasedomain.MainBranch, releasedomain.DemoBranch),
-		fmt.Sprintf("Promote %s (%s) to %s. The %s commit already passed CI.\n", releasedomain.MainBranch, shortSHA(mainSHA), releasedomain.DemoBranch, releasedomain.MainBranch),
-		releasedomain.MainBranch, releasedomain.DemoBranch)
+	open, err := s.Forge.ListOpen(ctx, repo.Slug)
 	if err != nil {
-		return result, withMessage(err, "demo refused: could not open the pull request")
+		return result, withMessage(err, "demo refused: could not list open pull requests")
 	}
-	result.PullRequest = &created
-	fmt.Fprintf(s.out(), "  %s Pull request #%d: %s\n", s.icon(s.UI.OK), created.Number, s.bold(created.URL))
+	var pr *PullRequest
+	for i := range open {
+		if open[i].Head == releasedomain.MainBranch && open[i].Base == releasedomain.DemoBranch {
+			found := open[i]
+			pr = &found
+			break
+		}
+	}
+	if pr == nil {
+		fmt.Fprintf(s.out(), "%s Opening a pull request from %s to %s...\n",
+			s.icon(s.UI.Arrow), s.bold(releasedomain.MainBranch), s.bold(releasedomain.DemoBranch))
+		created, err := s.Forge.CreatePR(ctx, repo.Slug,
+			fmt.Sprintf("chore: promote %s to %s", releasedomain.MainBranch, releasedomain.DemoBranch),
+			fmt.Sprintf("Promote %s (%s) to %s. The %s commit already passed CI.\n", releasedomain.MainBranch, shortSHA(mainSHA), releasedomain.DemoBranch, releasedomain.MainBranch),
+			releasedomain.MainBranch, releasedomain.DemoBranch)
+		if err != nil {
+			return result, withMessage(err, "demo refused: could not open the pull request")
+		}
+		pr = &created
+		fmt.Fprintf(s.out(), "  %s Pull request #%d: %s\n", s.icon(s.UI.OK), pr.Number, s.bold(pr.URL))
+	} else {
+		fmt.Fprintf(s.out(), "  %s Using existing pull request #%d: %s\n", s.icon(s.UI.OK), pr.Number, s.bold(pr.URL))
+	}
+	result.PullRequest = pr
 
 	if !evaluation.Allowed {
-		if err := s.Forge.Comment(ctx, repo.Slug, strconv.FormatInt(created.Number, 10), "override: "+override); err != nil {
+		if err := s.Forge.Comment(ctx, repo.Slug, strconv.FormatInt(pr.Number, 10), "override: "+override); err != nil {
 			return result, withMessage(err, "recording override comment")
 		}
 		fmt.Fprintf(s.out(), "%s override recorded: %s\n", s.icon(s.UI.Warn), override)
 	}
 
-	if method == "" {
-		method = prdomain.MethodMerge
-	}
-	if err := s.Forge.MergePR(ctx, repo.Slug, strconv.FormatInt(created.Number, 10), method); err != nil {
+	if err := s.Forge.MergePR(ctx, repo.Slug, strconv.FormatInt(pr.Number, 10), method); err != nil {
 		return result, withMessage(err, "demo refused: could not merge the pull request")
 	}
 	result.Merged = true
@@ -329,7 +386,11 @@ func (s *Service) demoStatus(ctx context.Context, repo Repo) (DemoStatus, error)
 	if !exists {
 		return status, nil
 	}
-	behind, err := s.Forge.CompareAhead(ctx, repo.Slug, releasedomain.DemoBranch, releasedomain.MainBranch)
+	defaultBranch := repo.DefaultBranch
+	if defaultBranch == "" {
+		defaultBranch = releasedomain.MainBranch
+	}
+	behind, err := s.Forge.CompareAhead(ctx, repo.Slug, releasedomain.DemoBranch, defaultBranch)
 	if err != nil {
 		return status, err
 	}
@@ -460,8 +521,17 @@ func (s *Service) enforceGate(ctx context.Context, repo Repo, pr *PullRequest, o
 // waitForChecks polls the pull request checks until the check names are stable
 // across two polls and none is pending. It mirrors `pr merge` exactly.
 func (s *Service) waitForChecks(ctx context.Context, slug, ref string, opts prdomain.MergeOptions) ([]prdomain.Check, error) {
+	return s.waitForChecksWith(ctx, ref, true, opts, func(ctx context.Context) ([]prdomain.Check, error) {
+		return s.Forge.Checks(ctx, slug, ref)
+	})
+}
+
+func (s *Service) waitForChecksWith(ctx context.Context, label string, requireCI bool, opts prdomain.MergeOptions, fetch func(context.Context) ([]prdomain.Check, error)) ([]prdomain.Check, error) {
+	if opts.WaitTimeout < 0 {
+		return nil, clierr.Usage("--wait-timeout must not be negative")
+	}
 	waitTimeout := opts.WaitTimeout
-	if waitTimeout <= 0 {
+	if waitTimeout == 0 {
 		waitTimeout = s.waitTimeout()
 	}
 	pollInterval := s.PollInterval
@@ -479,7 +549,7 @@ func (s *Service) waitForChecks(ctx context.Context, slug, ref string, opts prdo
 	polled := false
 
 	for {
-		checks, err := s.Forge.Checks(ctx, slug, ref)
+		checks, err := fetch(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -490,7 +560,11 @@ func (s *Service) waitForChecks(ctx context.Context, slug, ref string, opts prdo
 
 		names := checkNameSet(last)
 		elapsed := s.now().Sub(start)
-		complete := countPending(last) == 0 && (len(last) > 0 || elapsed >= registerWindow)
+		ready := len(last) > 0 || elapsed >= registerWindow
+		if requireCI {
+			ready = prdomain.HasNonSecretScanCheck(last) || elapsed >= registerWindow
+		}
+		complete := countPending(last) == 0 && ready
 		stable := polled && sameCheckNameSet(lastNames, names)
 		firstEmpty := !polled && len(last) == 0 && elapsed >= registerWindow
 		if complete && (stable || firstEmpty) {
@@ -503,8 +577,10 @@ func (s *Service) waitForChecks(ctx context.Context, slug, ref string, opts prdo
 			return last, nil
 		}
 		fmt.Fprintf(s.out(), "%s Waiting for release checks on %s (%d pending, %s elapsed)...\n",
-			s.icon(s.UI.Arrow), s.bold(ref), countPending(last), elapsed.Round(time.Second))
-		s.sleep(pollInterval)
+			s.icon(s.UI.Arrow), s.bold(label), countPending(last), elapsed.Round(time.Second))
+		if err := s.sleep(ctx, pollInterval); err != nil {
+			return nil, err
+		}
 	}
 }
 
@@ -634,12 +710,24 @@ func (s *Service) now() time.Time {
 	return s.Now()
 }
 
-func (s *Service) sleep(d time.Duration) {
-	if s.Sleep == nil {
-		time.Sleep(d)
-		return
+func (s *Service) sleep(ctx context.Context, d time.Duration) error {
+	if s.Sleep != nil {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+			s.Sleep(d)
+			return ctx.Err()
+		}
 	}
-	s.Sleep(d)
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 func repoMatches(repo Repo, selector string) bool {

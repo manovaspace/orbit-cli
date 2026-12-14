@@ -87,6 +87,7 @@ type CheckResult struct {
 	Checks    []prdomain.Check `json:"checks,omitempty"`
 	State     string           `json:"state"`
 	Database  string           `json:"database,omitempty"`
+	Error     string           `json:"error,omitempty"`
 }
 
 // CheckOutput is what `release check` produced across every selected target.

@@ -121,17 +121,25 @@ func (s *Service) SetRunner(ctx context.Context, mode domain.RunnerMode, repos [
 // pin CI_RUNNER.
 func (s *Service) RunnerStatus(ctx context.Context, repos []string) (domain.Status, error) {
 	status := domain.Status{Runners: []domain.Runner{}, Vars: map[string]string{}}
-	if org, ok := domain.Organization(repos); ok {
-		runners, err := s.runners(ctx, org)
-		if err != nil {
-			return status, err
-		}
-		status.Runners = runners
+	if len(repos) == 0 {
+		return status, nil
 	}
+	org, ok := domain.Organization(repos)
+	if !ok {
+		return status, clierr.Usage("runner status needs repositories from a single GitHub organization")
+	}
+	runners, err := s.runners(ctx, org)
+	if err != nil {
+		return status, err
+	}
+	status.Runners = runners
 	for _, repo := range repos {
 		value, err := s.run(ctx, "", "gh", "variable", "get", "CI_RUNNER", "-R", repo, "--json", "value", "--jq", ".value")
 		if err != nil {
-			continue
+			if domain.IsMissingVariable(err) {
+				continue
+			}
+			return status, fmt.Errorf("read CI_RUNNER for %s: %w", repo, err)
 		}
 		status.Vars[repo] = strings.TrimSpace(value)
 	}

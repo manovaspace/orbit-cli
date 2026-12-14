@@ -31,6 +31,7 @@ func (f *fakeFiles) Exists(path string) bool {
 func (f *fakeFiles) ReadDir(string) ([]string, error) { return nil, nil }
 
 const devURL = "postgres://orbit:secret@localhost:5432/dev?sslmode=disable"
+const safeDevURL = "postgres://orbit@localhost:5432/dev?sslmode=disable"
 const testURL = "postgres://orbit:secret@localhost:5432/test_abc123?sslmode=disable"
 
 func testLocal() (*Local, *runnertest.Fake) {
@@ -43,9 +44,9 @@ func testLocal() (*Local, *runnertest.Fake) {
 
 func TestReachableCreateAndDropArgs(t *testing.T) {
 	local, fake := testLocal()
-	fake.On("psql "+devURL+" -tAc SELECT 1", runner.Result{Stdout: "1\n"}, nil)
-	fake.On("psql "+devURL+" -v ON_ERROR_STOP=1 -c CREATE DATABASE test_abc123", runner.Result{}, nil)
-	fake.On("psql "+devURL+" -v ON_ERROR_STOP=1 -c DROP DATABASE IF EXISTS test_abc123", runner.Result{}, nil)
+	fake.On("psql "+safeDevURL+" -tAc SELECT 1", runner.Result{Stdout: "1\n"}, nil)
+	fake.On("psql "+safeDevURL+" -v ON_ERROR_STOP=1 -c CREATE DATABASE test_abc123", runner.Result{}, nil)
+	fake.On("psql "+safeDevURL+" -v ON_ERROR_STOP=1 -c DROP DATABASE IF EXISTS test_abc123", runner.Result{}, nil)
 
 	if err := local.Reachable(context.Background(), "/ws/orbit/orbit-cli"); err != nil {
 		t.Fatalf("Reachable: %v", err)
@@ -67,12 +68,19 @@ func TestReachableCreateAndDropArgs(t *testing.T) {
 		t.Fatalf("got %d calls, want %d", len(calls), len(want))
 	}
 	for i := range want {
-		args := append([]string{devURL}, want[i]...)
+		args := append([]string{safeDevURL}, want[i]...)
 		if calls[i].Name != "psql" {
 			t.Errorf("call %d command = %q", i, calls[i].Name)
 		}
-		if strings.Join(calls[i].Args, " ") != strings.Join(args, " ") {
+		joinedArgs := strings.Join(calls[i].Args, " ")
+		if joinedArgs != strings.Join(args, " ") {
 			t.Errorf("call %d args = %v, want %v", i, calls[i].Args, args)
+		}
+		if strings.Contains(joinedArgs, "secret") {
+			t.Errorf("call %d leaked password into argv: %v", i, calls[i].Args)
+		}
+		if len(calls[i].Env) != 1 || calls[i].Env[0] != "PGPASSWORD=secret" {
+			t.Errorf("call %d env = %v, want [PGPASSWORD=secret]", i, calls[i].Env)
 		}
 	}
 }
@@ -110,7 +118,7 @@ func TestReachableMissingURLIsUnverified(t *testing.T) {
 
 func TestReachableUnreachableIsUnverifiedAndRedacted(t *testing.T) {
 	local, fake := testLocal()
-	fake.On("psql "+devURL+" -tAc SELECT 1", runner.Result{Stderr: "could not connect to " + devURL + "\n"}, errors.New("exit status 2"))
+	fake.On("psql "+safeDevURL+" -tAc SELECT 1", runner.Result{Stderr: "could not connect to " + devURL + "\n"}, errors.New("exit status 2"))
 
 	err := local.Reachable(context.Background(), "/ws/orbit/orbit-cli")
 	if err == nil || clierr.Code(err) != clierr.CodeUnverified {
@@ -135,11 +143,30 @@ func TestInvalidDatabaseNameIsRefused(t *testing.T) {
 }
 
 func TestParseEnv(t *testing.T) {
-	values := parseEnv("export DATABASE_URL='postgres://u:p@h/db'\n# comment\nNATS_URL=nats://h:4222\n")
+	values := parseEnv("export DATABASE_URL='postgres://u:p@h/db'\n# comment\nNATS_URL=nats://h:4222 # inline comment\nQUOTED=\"redis://h:6379 # keep\"\n")
 	if values["DATABASE_URL"] != "postgres://u:p@h/db" {
 		t.Errorf("DATABASE_URL = %q", values["DATABASE_URL"])
 	}
 	if values["NATS_URL"] != "nats://h:4222" {
 		t.Errorf("NATS_URL = %q", values["NATS_URL"])
+	}
+	if values["QUOTED"] != "redis://h:6379 # keep" {
+		t.Errorf("QUOTED = %q", values["QUOTED"])
+	}
+}
+
+func TestSettingsEnvOverridesFiles(t *testing.T) {
+	files := &fakeFiles{files: map[string]string{
+		"/ws/orbit/orbit-cli/.env.example": "DATABASE_URL=postgres://default:pass@localhost:5432/dev\n",
+	}}
+	local := New("/ws", &runnertest.Fake{}, files)
+
+	t.Setenv("TEST_DATABASE_URL", "postgres://override:pw@localhost:5432/custom")
+	env, err := local.Env("/ws/orbit/orbit-cli", "test_xyz")
+	if err != nil {
+		t.Fatalf("Env: %v", err)
+	}
+	if env["TEST_DATABASE_URL"] != "postgres://override:pw@localhost:5432/test_xyz" {
+		t.Errorf("TEST_DATABASE_URL = %q, want override", env["TEST_DATABASE_URL"])
 	}
 }

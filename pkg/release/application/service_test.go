@@ -83,8 +83,9 @@ type fakeForge struct {
 	checks   []prdomain.Check
 	checkErr error
 
-	commitChecks []prdomain.Check
-	commitErr    error
+	commitCheckSeq [][]prdomain.Check
+	commitChecks   []prdomain.Check
+	commitErr      error
 
 	branches    map[string]string
 	branchErr   error
@@ -123,7 +124,17 @@ func (f *fakeForge) Checks(_ context.Context, _, ref string) ([]prdomain.Check, 
 
 func (f *fakeForge) CommitChecks(_ context.Context, _, sha string) ([]prdomain.Check, error) {
 	f.calls = append(f.calls, "commit-checks:"+sha)
-	return f.commitChecks, f.commitErr
+	if f.commitErr != nil {
+		return nil, f.commitErr
+	}
+	if len(f.commitCheckSeq) > 0 {
+		next := f.commitCheckSeq[0]
+		if len(f.commitCheckSeq) > 1 {
+			f.commitCheckSeq = f.commitCheckSeq[1:]
+		}
+		return next, nil
+	}
+	return f.commitChecks, nil
 }
 
 func (f *fakeForge) MergePR(_ context.Context, _, ref string, method prdomain.Method) error {
@@ -654,5 +665,146 @@ func TestStatusStarSelectorMatchesSetupRepos(t *testing.T) {
 	}
 	if len(report.Repos) != 1 || report.Repos[0].Name != "orbit-cli" {
 		t.Fatalf("unexpected repos for '*': %+v", report.Repos)
+	}
+}
+
+func TestCheckWaitsForCIWhenOnlySecretScanPresent(t *testing.T) {
+	scanOnly := []prdomain.Check{{Name: "secret-scan", Bucket: "pass"}}
+	withCI := []prdomain.Check{{Name: "secret-scan", Bucket: "pass"}, {Name: "release-check", Bucket: "pass"}}
+	forge := &fakeForge{
+		open: []PullRequest{releasePR()},
+		checkSeq: [][]prdomain.Check{
+			scanOnly, scanOnly, scanOnly,
+			withCI, withCI,
+		},
+	}
+	svc, _, _, _ := newTestService(forge)
+	svc.PollInterval = 10 * time.Second
+	svc.RegisterWindow = 60 * time.Second
+
+	res, err := svc.Check(context.Background(), "orbit-cli", false, prdomain.MergeOptions{Wait: true, WaitTimeout: 2 * time.Minute})
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if len(res.Results) != 1 || res.Results[0].State != "pass" {
+		t.Fatalf("unexpected results: %+v", res.Results)
+	}
+	if forge.count("checks:") != 5 {
+		t.Errorf("checks calls = %d, want 5", forge.count("checks:"))
+	}
+}
+
+func TestCheckPreservesCLIErrAndSetsResultError(t *testing.T) {
+	forge := &fakeForge{
+		open:     []PullRequest{releasePR()},
+		checkErr: clierr.Network("dial tcp: connection refused"),
+	}
+	svc, _, _, _ := newTestService(forge)
+
+	res, err := svc.Check(context.Background(), "orbit-cli", false, prdomain.MergeOptions{})
+	if err == nil || clierr.ExitCode(err) != clierr.ExitNetwork {
+		t.Fatalf("err = %v (exit %d), want ExitNetwork", err, clierr.ExitCode(err))
+	}
+	if len(res.Results) != 1 || res.Results[0].Error == "" {
+		t.Fatalf("expected CheckResult.Error to be populated, got %+v", res.Results)
+	}
+}
+
+func TestCheckRejectsNegativeWaitTimeout(t *testing.T) {
+	forge := &fakeForge{}
+	svc, _, _, _ := newTestService(forge)
+
+	_, err := svc.Check(context.Background(), "orbit-cli", false, prdomain.MergeOptions{WaitTimeout: -time.Second})
+	if err == nil || clierr.Code(err) != clierr.CodeUsage {
+		t.Fatalf("err = %v, want usage error", err)
+	}
+}
+
+func TestWaitForChecksSleepIsCancellable(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	forge := &fakeForge{
+		open:   []PullRequest{releasePR()},
+		checks: []prdomain.Check{{Name: "release-check", Bucket: "pending"}},
+	}
+	svc, _, _, _ := newTestService(forge)
+	svc.Sleep = func(time.Duration) { cancel() }
+
+	_, err := svc.Check(ctx, "orbit-cli", false, prdomain.MergeOptions{Wait: true, WaitTimeout: time.Minute})
+	if err == nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
+func TestDemoReusesExistingOpenPRAndRejectsNonMerge(t *testing.T) {
+	t.Run("ReusesExistingPR", func(t *testing.T) {
+		forge := &fakeForge{
+			branches:     map[string]string{"main": "abc", "demo": "def"},
+			commitChecks: []prdomain.Check{{Name: "ci", Bucket: "pass"}},
+			open: []PullRequest{{
+				Number: 42,
+				URL:    "https://github.com/manovaspace/orbit-cli/pull/42",
+				Head:   "main",
+				Base:   "demo",
+			}},
+		}
+		svc, _, _, _ := newTestService(forge)
+
+		res, err := svc.Demo(context.Background(), "orbit-cli", prdomain.MethodMerge, prdomain.MergeOptions{})
+		if err != nil {
+			t.Fatalf("Demo: %v", err)
+		}
+		if forge.count("create-pr") != 0 {
+			t.Errorf("must not create duplicate PR, got %v", forge.calls)
+		}
+		if res.PullRequest == nil || res.PullRequest.Number != 42 || !res.Merged {
+			t.Fatalf("res = %+v", res)
+		}
+	})
+	t.Run("RejectsSquash", func(t *testing.T) {
+		forge := &fakeForge{}
+		svc, _, _, _ := newTestService(forge)
+
+		_, err := svc.Demo(context.Background(), "orbit-cli", prdomain.MethodSquash, prdomain.MergeOptions{})
+		if err == nil || clierr.Code(err) != clierr.CodeUsage {
+			t.Fatalf("err = %v, want usage error", err)
+		}
+	})
+	t.Run("WaitsForPendingCommitChecks", func(t *testing.T) {
+		forge := &fakeForge{
+			branches: map[string]string{"main": "abc", "demo": "def"},
+			commitCheckSeq: [][]prdomain.Check{
+				{{Name: "ci", Bucket: "pending"}},
+				{{Name: "ci", Bucket: "pass"}},
+				{{Name: "ci", Bucket: "pass"}},
+			},
+		}
+		svc, _, _, _ := newTestService(forge)
+
+		res, err := svc.Demo(context.Background(), "orbit-cli", prdomain.MethodMerge, prdomain.MergeOptions{Wait: true, WaitTimeout: time.Minute})
+		if err != nil {
+			t.Fatalf("Demo: %v", err)
+		}
+		if !res.Merged {
+			t.Fatalf("res = %+v, want merged", res)
+		}
+		if forge.count("commit-checks:") != 2 {
+			t.Errorf("commit-checks calls = %d, want 2", forge.count("commit-checks:"))
+		}
+	})
+}
+
+func TestDemoStatusUsesRepoDefaultBranch(t *testing.T) {
+	forge := &fakeForge{
+		branches: map[string]string{"demo": "def"},
+		compare:  map[string]int{"demo...trunk": 2},
+	}
+	svc, _, _, _ := newTestService(forge)
+
+	status, err := svc.demoStatus(context.Background(), Repo{Slug: "manovaspace/orbit-cli", DefaultBranch: "trunk"})
+	if err != nil {
+		t.Fatalf("demoStatus: %v", err)
+	}
+	if status.Behind != 2 {
+		t.Errorf("Behind = %d, want 2", status.Behind)
 	}
 }

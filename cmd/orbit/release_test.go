@@ -251,6 +251,7 @@ func TestReleaseDemoJSON(t *testing.T) {
 	fake.On("gh api repos/manovaspace/orbit-cli/git/ref/heads/main --jq .object.sha", runner.Result{Stdout: "abc123456789\n"}, nil)
 	fake.On("gh api repos/manovaspace/orbit-cli/git/ref/heads/demo --jq .object.sha", runner.Result{Stdout: "def456789012\n"}, nil)
 	fake.On("gh api repos/manovaspace/orbit-cli/commits/abc123456789/check-runs", runner.Result{Stdout: `{"name":"ci","status":"completed","conclusion":"success"}` + "\n"}, nil)
+	fake.On("gh pr list -R manovaspace/orbit-cli", runner.Result{Stdout: `[]`}, nil)
 	fake.On("gh pr create -R manovaspace/orbit-cli", runner.Result{Stdout: "https://github.com/manovaspace/orbit-cli/pull/7\n"}, nil)
 	fake.On("gh pr merge 7 -R manovaspace/orbit-cli --merge", runner.Result{}, nil)
 
@@ -375,9 +376,9 @@ func TestReleaseCheckLocalDropsDatabaseOnTestFailure(t *testing.T) {
 	writeReleaseFile(t, filepath.Join(dir, ".env"), "DATABASE_URL=postgres://orbit:secret@localhost:5432/dev?sslmode=disable\n")
 	writeReleaseFile(t, filepath.Join(dir, "go.mod"), "module example.test\n")
 
-	fake.On("psql postgres://orbit:secret@localhost:5432/dev?sslmode=disable -tAc SELECT 1", runner.Result{Stdout: "1\n"}, nil)
-	fake.On("psql postgres://orbit:secret@localhost:5432/dev?sslmode=disable -v ON_ERROR_STOP=1 -c CREATE DATABASE test_abc123", runner.Result{}, nil)
-	fake.On("psql postgres://orbit:secret@localhost:5432/dev?sslmode=disable -v ON_ERROR_STOP=1 -c DROP DATABASE IF EXISTS test_abc123", runner.Result{}, nil)
+	fake.On("psql postgres://orbit@localhost:5432/dev?sslmode=disable -tAc SELECT 1", runner.Result{Stdout: "1\n"}, nil)
+	fake.On("psql postgres://orbit@localhost:5432/dev?sslmode=disable -v ON_ERROR_STOP=1 -c CREATE DATABASE test_abc123", runner.Result{}, nil)
+	fake.On("psql postgres://orbit@localhost:5432/dev?sslmode=disable -v ON_ERROR_STOP=1 -c DROP DATABASE IF EXISTS test_abc123", runner.Result{}, nil)
 	tested := releaseTester.(*fakeReleaseTester)
 	tested.err = errors.New("tests failed")
 
@@ -413,7 +414,7 @@ func TestReleaseCheckLocalUnreachableExitTwo(t *testing.T) {
 	fake, root := setupReleaseCommand(t)
 	dir := releaseRepoDir(root)
 	writeReleaseFile(t, filepath.Join(dir, ".env"), "DATABASE_URL=postgres://orbit:secret@localhost:5432/dev?sslmode=disable\n")
-	fake.On("psql postgres://orbit:secret@localhost:5432/dev?sslmode=disable -tAc SELECT 1", runner.Result{Stderr: "no route to host\n"}, &releaseFakeError{})
+	fake.On("psql postgres://orbit@localhost:5432/dev?sslmode=disable -tAc SELECT 1", runner.Result{Stderr: "no route to host\n"}, &releaseFakeError{})
 
 	out, err := runRootForTest(t, "release", "check", "orbit-cli", "--local", "--json")
 	if err == nil {
@@ -425,5 +426,49 @@ func TestReleaseCheckLocalUnreachableExitTwo(t *testing.T) {
 	env := decodeEnvelope(t, out)
 	if env.OK || env.Error == nil || env.Error.Code != "unverified" {
 		t.Fatalf("unexpected envelope: %+v", env)
+	}
+}
+
+func TestReleaseCheckTextSummary(t *testing.T) {
+	fake, _ := setupReleaseCommand(t)
+	fake.On("gh pr list -R manovaspace/orbit-cli", runner.Result{Stdout: `[{"number":12,"title":"chore: version packages","headRefName":"changeset-release/main","baseRefName":"main","author":{"login":"release-bot"},"url":"https://github.com/manovaspace/orbit-cli/pull/12"}]`}, nil)
+	fake.On("gh pr checks 12 -R manovaspace/orbit-cli", runner.Result{Stdout: `[{"name":"release-check","bucket":"pass"}]`}, nil)
+
+	out, err := runRootForTest(t, "release", "check", "orbit-cli")
+	if err != nil {
+		t.Fatalf("release check: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "Release Check") || !strings.Contains(out, "orbit-cli (pass)") {
+		t.Errorf("unexpected summary output:\n%s", out)
+	}
+}
+
+func TestReleaseDemoRejectsSquash(t *testing.T) {
+	_, _ = setupReleaseCommand(t)
+
+	_, err := runRootForTest(t, "release", "demo", "orbit-cli", "--method", "squash")
+	if err == nil || exitCodeFor(err) != 3 {
+		t.Fatalf("err = %v (exit %d), want usage exit 3", err, exitCodeFor(err))
+	}
+}
+
+func TestReleaseProdRejectsTagWithWaitTimeout(t *testing.T) {
+	_, _ = setupReleaseCommand(t)
+
+	_, err := runRootForTest(t, "release", "prod", "orbit-cli", "v1.0.0", "--wait-timeout", "5s")
+	if err == nil || exitCodeFor(err) != 3 {
+		t.Fatalf("err = %v (exit %d), want usage exit 3", err, exitCodeFor(err))
+	}
+}
+
+func TestReleaseProdWaitsWithWaitTimeoutFlag(t *testing.T) {
+	fake, _ := setupReleaseCommand(t)
+	fake.On("gh pr list -R manovaspace/orbit-cli", runner.Result{Stdout: `[{"number":12,"title":"chore: version packages","headRefName":"changeset-release/main","baseRefName":"main","author":{"login":"release-bot"},"url":"https://github.com/manovaspace/orbit-cli/pull/12"}]`}, nil)
+	fake.On("gh pr checks 12 -R manovaspace/orbit-cli", runner.Result{Stdout: `[{"name":"release-check","bucket":"pass"}]`}, nil)
+	fake.On("gh pr merge 12 -R manovaspace/orbit-cli --merge", runner.Result{}, nil)
+
+	out, err := runRootForTest(t, "release", "prod", "orbit-cli", "--wait-timeout", "30s", "--json")
+	if err != nil {
+		t.Fatalf("release prod --wait-timeout: %v\n%s", err, out)
 	}
 }

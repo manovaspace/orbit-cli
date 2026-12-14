@@ -5,7 +5,9 @@ package tester
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -28,8 +30,8 @@ type Tester struct {
 // New builds a Tester.
 func New(files application.Files) *Tester { return &Tester{Files: files} }
 
-// Run executes the repository's test command with env. Output is streamed and
-// redacted before it reaches Out.
+// Run executes the repository's test command with env. Output is redacted
+// before it reaches Out.
 func (t *Tester) Run(ctx context.Context, dir string, env map[string]string) error {
 	name, args, err := t.command(dir)
 	if err != nil {
@@ -49,11 +51,19 @@ func (t *Tester) command(dir string) (string, []string, error) {
 	if t.Files.Exists(filepath.Join(dir, "go.mod")) {
 		return "go", []string{"test", "-race", "-count=1", "./..."}, nil
 	}
-	if data, err := t.Files.ReadFile(filepath.Join(dir, "package.json")); err == nil {
+	pkgPath := filepath.Join(dir, "package.json")
+	if t.Files.Exists(pkgPath) {
+		data, err := t.Files.ReadFile(pkgPath)
+		if err != nil {
+			return "", nil, clierr.Unverified(fmt.Sprintf("read package.json: %v", err))
+		}
 		var pkg struct {
 			Scripts map[string]string `json:"scripts"`
 		}
-		if json.Unmarshal(data, &pkg) == nil && strings.TrimSpace(pkg.Scripts["test"]) != "" {
+		if err := json.Unmarshal(data, &pkg); err != nil {
+			return "", nil, clierr.Unverified(fmt.Sprintf("invalid package.json: %v", err))
+		}
+		if strings.TrimSpace(pkg.Scripts["test"]) != "" {
 			return "bun", []string{"run", "test"}, nil
 		}
 		return "bun", []string{"test"}, nil
@@ -65,7 +75,15 @@ func (t *Tester) write(text string, env map[string]string) {
 	if t.Out == nil || strings.TrimSpace(text) == "" {
 		return
 	}
-	_, _ = t.Out.Write([]byte(releasedomain.Redact(text, secretValues(env))))
+	redacted := releasedomain.Redact(text, secretValues(env))
+	for _, value := range env {
+		if parsed, err := url.Parse(strings.TrimSpace(value)); err == nil && parsed.User != nil {
+			if password, ok := parsed.User.Password(); ok && password != "" {
+				redacted = strings.ReplaceAll(redacted, ":"+password+"@", ":<redacted>@")
+			}
+		}
+	}
+	_, _ = t.Out.Write([]byte(redacted))
 }
 
 func mergeEnv(overrides map[string]string) []string {

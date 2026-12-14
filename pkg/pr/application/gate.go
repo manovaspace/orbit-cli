@@ -19,8 +19,11 @@ func (s *Service) enforceGate(ctx context.Context, repo domain.Repo, ref string,
 		return clierr.Usage("--override requires a non-empty reason")
 	}
 
+	if o.WaitTimeout < 0 {
+		return clierr.Usage("--wait-timeout must not be negative")
+	}
 	waitTimeout := o.WaitTimeout
-	if waitTimeout <= 0 {
+	if waitTimeout == 0 {
 		waitTimeout = DefaultWaitTimeout
 	}
 	pollInterval := s.PollInterval
@@ -59,7 +62,11 @@ func (s *Service) enforceGate(ctx context.Context, repo domain.Repo, ref string,
 		// may still be missing a check that has not registered yet. Accept a
 		// complete list only once its names match the previous poll's names.
 		elapsed := s.now().Sub(start)
-		complete := countPending(last) == 0 && (len(last) > 0 || elapsed >= registerWindow)
+		ready := len(last) > 0 || elapsed >= registerWindow
+		if requireCI {
+			ready = domain.HasNonSecretScanCheck(last) || elapsed >= registerWindow
+		}
+		complete := countPending(last) == 0 && ready
 		stable := polled && sameCheckNameSet(lastNames, names)
 		// The first poll is accepted only when the register window has already
 		// elapsed and reported no checks at all.
@@ -76,10 +83,16 @@ func (s *Service) enforceGate(ctx context.Context, repo domain.Repo, ref string,
 
 		fmt.Fprintf(s.out(), "%s Waiting for checks on %s (%d pending, %s elapsed)...\n",
 			s.icon(s.UI.Arrow), s.bold(ref), countPending(last), elapsed.Round(time.Second))
-		s.sleep(pollInterval)
+		if err := s.sleep(ctx, pollInterval); err != nil {
+			return err
+		}
 	}
 
-	if requireCI && len(last) == 0 && o.AllowNoChecks && (!o.Wait || s.now().Sub(start) >= registerWindow) {
+	allowWindow := registerWindow
+	if waitTimeout < allowWindow {
+		allowWindow = waitTimeout
+	}
+	if requireCI && len(last) == 0 && o.AllowNoChecks && (!o.Wait || s.now().Sub(start) >= allowWindow) {
 		fmt.Fprintf(s.out(), "%s No checks reported; merging because %s is set\n", s.icon(s.UI.Warn), s.bold("--allow-no-checks"))
 		return nil
 	}
