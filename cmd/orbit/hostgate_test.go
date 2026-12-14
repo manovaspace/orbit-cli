@@ -62,6 +62,8 @@ func hostTree() map[string]*cobra.Command {
 	add(cmds["port"], "port list", "list")
 	add(root, "pr", "pr")
 	add(cmds["pr"], "pr status", "status")
+	add(root, "staff", "staff")
+	add(cmds["staff"], "staff list", "list")
 	add(root, "init", "init")
 	return cmds
 }
@@ -78,7 +80,7 @@ func TestEnforceHost_DarwinServerOnlyRefused(t *testing.T) {
 	t.Setenv("ORBIT_SKIP_HOSTGATE", "")
 	t.Setenv("ORBIT_TESTBED", "")
 	cmds := hostTree()
-	for _, key := range []string{"dev up", "dev logs", "ci runner", "ci runner vps", "migrate status"} {
+	for _, key := range []string{"dev up", "dev logs", "migrate status"} {
 		err := enforceHost(cmds[key], darwinReport)
 		if err == nil {
 			t.Fatalf("%s must be refused on darwin", key)
@@ -97,7 +99,7 @@ func TestEnforceHost_DarwinDeveloperCommandsAllowed(t *testing.T) {
 	t.Setenv("ORBIT_SKIP_HOSTGATE", "")
 	t.Setenv("ORBIT_TESTBED", "")
 	cmds := hostTree()
-	for _, key := range []string{"port list", "pr status", "ci secrets", "init"} {
+	for _, key := range []string{"port list", "pr status", "ci secrets", "ci runner", "ci runner vps", "staff", "staff list", "init"} {
 		if err := enforceHost(cmds[key], darwinReport); err != nil {
 			t.Fatalf("%s must be allowed on darwin: %v", key, err)
 		}
@@ -122,13 +124,10 @@ func TestHostGateAllowsSetupOnDarwinAndBash(t *testing.T) {
 	t.Setenv("ORBIT_SKIP_HOSTGATE", "")
 	t.Setenv("ORBIT_TESTBED", "")
 	report := host.Evaluate(host.Input{
-		GOOS:       "darwin",
-		GOARCH:     "arm64",
-		OSRelease:  map[string]string{},
-		Virt:       "native",
-		LoginShell: "/bin/bash",
-		Home:       "/Users/dev",
-		Path:       "/usr/bin",
+		GOOS:      "darwin",
+		GOARCH:    "arm64",
+		OSRelease: map[string]string{},
+		Virt:      "native",
 	})
 	if !report.OK {
 		t.Fatalf("darwin with bash must pass the host check: %#v", report.Failures)

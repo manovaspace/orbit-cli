@@ -1,14 +1,9 @@
 package host
 
 import (
-	"context"
 	"os"
-	"os/user"
 	"runtime"
 	"strings"
-	"time"
-
-	"github.com/manovaspace/orbit-cli/pkg/runner"
 )
 
 func ParseVirt(procVersion string, wslRunExists bool) string {
@@ -80,22 +75,6 @@ func ParseDsclUserShell(out string) string {
 	return ""
 }
 
-// darwinLoginShell asks Directory Services for the user's login shell and falls
-// back to $SHELL. macOS keeps user accounts out of /etc/passwd.
-func darwinLoginShell(username, envShell string) string {
-	if username != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		res, err := runner.Exec{}.Run(ctx, "", "dscl", ".", "-read", "/Users/"+username, "UserShell")
-		if err == nil {
-			if sh := ParseDsclUserShell(res.Stdout); sh != "" {
-				return sh
-			}
-		}
-	}
-	return envShell
-}
-
 func Collect() Input {
 	_, wslRunErr := os.Stat("/run/WSL")
 	wslRunExists := wslRunErr == nil
@@ -105,30 +84,11 @@ func Collect() Input {
 		procVersion = string(b)
 	}
 
-	username := ""
-	if u, err := user.Current(); err == nil {
-		username = u.Username
-	}
-
-	loginShell := ""
-	if runtime.GOOS == "darwin" {
-		loginShell = darwinLoginShell(username, os.Getenv("SHELL"))
-	} else if username != "" {
-		if b, err := os.ReadFile("/etc/passwd"); err == nil {
-			loginShell = LoginShellFromPasswd(string(b), username)
-		}
-	}
-
-	home, _ := os.UserHomeDir()
-
 	return Input{
-		GOOS:       runtime.GOOS,
-		GOARCH:     runtime.GOARCH,
-		OSRelease:  readOSRelease(),
-		Virt:       ParseVirt(procVersion, wslRunExists),
-		LoginShell: loginShell,
-		Home:       home,
-		Path:       os.Getenv("PATH"),
+		GOOS:      runtime.GOOS,
+		GOARCH:    runtime.GOARCH,
+		OSRelease: readOSRelease(),
+		Virt:      ParseVirt(procVersion, wslRunExists),
 	}
 }
 

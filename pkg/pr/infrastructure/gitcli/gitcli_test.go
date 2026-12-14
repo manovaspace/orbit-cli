@@ -194,8 +194,8 @@ func TestIsClean(t *testing.T) {
 
 func TestLastCommitArgs(t *testing.T) {
 	fake := &runnertest.Fake{}
-	fake.On("git -C "+testDir+" log -1 --pretty=%s feat/x", runner.Result{Stdout: "feat: subject\n"}, nil)
-	fake.On("git -C "+testDir+" log -1 --pretty=%b feat/x", runner.Result{Stdout: "body\n"}, nil)
+	fake.On("git -C "+testDir+" log -1 --pretty=%s --end-of-options feat/x --", runner.Result{Stdout: "feat: subject\n"}, nil)
+	fake.On("git -C "+testDir+" log -1 --pretty=%b --end-of-options feat/x --", runner.Result{Stdout: "body\n"}, nil)
 
 	subject, body, err := New(fake).LastCommit(context.Background(), testDir, "feat/x")
 	if err != nil {
@@ -205,8 +205,8 @@ func TestLastCommitArgs(t *testing.T) {
 		t.Errorf("got subject %q body %q", subject, body)
 	}
 	want := [][]string{
-		{"-C", testDir, "log", "-1", "--pretty=%s", "feat/x"},
-		{"-C", testDir, "log", "-1", "--pretty=%b", "feat/x"},
+		{"-C", testDir, "log", "-1", "--pretty=%s", "--end-of-options", "feat/x", "--"},
+		{"-C", testDir, "log", "-1", "--pretty=%b", "--end-of-options", "feat/x", "--"},
 	}
 	for i := range want {
 		if got := fake.Calls()[i].Args; !reflect.DeepEqual(got, want[i]) {
@@ -217,8 +217,8 @@ func TestLastCommitArgs(t *testing.T) {
 
 func TestPushCheckoutPullArgs(t *testing.T) {
 	fake := &runnertest.Fake{}
-	fake.On("git -C "+testDir+" push -u origin feat/x", runner.Result{}, nil)
-	fake.On("git -C "+testDir+" checkout main", runner.Result{}, nil)
+	fake.On("git -C "+testDir+" push -u -- origin feat/x", runner.Result{}, nil)
+	fake.On("git -C "+testDir+" checkout --end-of-options main", runner.Result{}, nil)
 	fake.On("git -C "+testDir+" pull --ff-only", runner.Result{}, nil)
 
 	git := New(fake)
@@ -233,8 +233,8 @@ func TestPushCheckoutPullArgs(t *testing.T) {
 	}
 
 	want := [][]string{
-		{"-C", testDir, "push", "-u", "origin", "feat/x"},
-		{"-C", testDir, "checkout", "main"},
+		{"-C", testDir, "push", "-u", "--", "origin", "feat/x"},
+		{"-C", testDir, "checkout", "--end-of-options", "main"},
 		{"-C", testDir, "pull", "--ff-only"},
 	}
 	for i := range want {
@@ -246,16 +246,16 @@ func TestPushCheckoutPullArgs(t *testing.T) {
 
 func TestDeleteBranchFallsBackToForce(t *testing.T) {
 	fake := &runnertest.Fake{}
-	fake.On("git -C "+testDir+" branch -d feat/x", runner.Result{Stderr: "error: the branch 'feat/x' is not fully merged\n"}, errors.New("exit status 1"))
-	fake.On("git -C "+testDir+" branch -D feat/x", runner.Result{}, nil)
+	fake.On("git -C "+testDir+" branch -d -- feat/x", runner.Result{Stderr: "error: the branch 'feat/x' is not fully merged\n"}, errors.New("exit status 1"))
+	fake.On("git -C "+testDir+" branch -D -- feat/x", runner.Result{}, nil)
 
 	if err := New(fake).DeleteBranch(context.Background(), testDir, "feat/x"); err != nil {
 		t.Fatalf("DeleteBranch: %v", err)
 	}
 
 	want := [][]string{
-		{"-C", testDir, "branch", "-d", "feat/x"},
-		{"-C", testDir, "branch", "-D", "feat/x"},
+		{"-C", testDir, "branch", "-d", "--", "feat/x"},
+		{"-C", testDir, "branch", "-D", "--", "feat/x"},
 	}
 	calls := fake.Calls()
 	if len(calls) != len(want) {
@@ -270,7 +270,7 @@ func TestDeleteBranchFallsBackToForce(t *testing.T) {
 
 func TestDeleteBranchDoesNotForceOtherFailures(t *testing.T) {
 	fake := &runnertest.Fake{}
-	fake.On("git -C "+testDir+" branch -d feat/x", runner.Result{Stderr: "error: branch 'feat/x' not found\n"}, errors.New("exit status 1"))
+	fake.On("git -C "+testDir+" branch -d -- feat/x", runner.Result{Stderr: "error: branch 'feat/x' not found\n"}, errors.New("exit status 1"))
 
 	err := New(fake).DeleteBranch(context.Background(), testDir, "feat/x")
 	if err == nil {
@@ -281,6 +281,26 @@ func TestDeleteBranchDoesNotForceOtherFailures(t *testing.T) {
 	}
 	if len(fake.Calls()) != 1 {
 		t.Errorf("expected only the -d attempt, got: %+v", fake.Calls())
+	}
+}
+
+func TestRejectsLeadingDashBranch(t *testing.T) {
+	fake := &runnertest.Fake{}
+	g := New(fake)
+	if _, _, err := g.LastCommit(context.Background(), testDir, "--evil"); err == nil {
+		t.Fatal("LastCommit accepted leading '-' branch")
+	}
+	if err := g.Push(context.Background(), testDir, "--exec=evil"); err == nil {
+		t.Fatal("Push accepted leading '-' branch")
+	}
+	if err := g.Checkout(context.Background(), testDir, "-b"); err == nil {
+		t.Fatal("Checkout accepted leading '-' branch")
+	}
+	if err := g.DeleteBranch(context.Background(), testDir, "-D"); err == nil {
+		t.Fatal("DeleteBranch accepted leading '-' branch")
+	}
+	if len(fake.Calls()) != 0 {
+		t.Fatalf("runner was invoked on invalid branch: %+v", fake.Calls())
 	}
 }
 

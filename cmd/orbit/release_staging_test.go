@@ -110,10 +110,10 @@ func TestReleaseStagingRefusesMissingReleaseBranch(t *testing.T) {
 
 // stagingTagAnswers scripts the git calls of `release prod <repo> <tag>`.
 func stagingTagAnswers(fake *runnertest.Fake, dir, tag, lsRemote string, ancestor runner.Result, ancestorErr error) {
-	fake.On("git -C "+dir+" ls-remote --tags origin refs/tags/"+tag, runner.Result{Stdout: lsRemote}, nil)
-	fake.On("git -C "+dir+" fetch --quiet origin +refs/heads/release:refs/remotes/origin/release", runner.Result{}, nil)
-	fake.On("git -C "+dir+" fetch --quiet origin refs/tags/"+tag+":refs/tags/"+tag, runner.Result{}, nil)
-	fake.On("git -C "+dir+" merge-base --is-ancestor "+tag+" origin/release", ancestor, ancestorErr)
+	fake.On("git -C "+dir+" ls-remote --tags -- origin refs/tags/"+tag, runner.Result{Stdout: lsRemote}, nil)
+	fake.On("git -C "+dir+" fetch --quiet -- origin +refs/heads/release:refs/remotes/origin/release", runner.Result{}, nil)
+	fake.On("git -C "+dir+" fetch --quiet -- origin refs/tags/"+tag+":refs/tags/"+tag, runner.Result{}, nil)
+	fake.On("git -C "+dir+" merge-base --is-ancestor -- "+tag+" origin/release", ancestor, ancestorErr)
 }
 
 func TestReleaseProdTagCheck(t *testing.T) {

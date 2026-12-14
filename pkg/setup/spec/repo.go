@@ -20,14 +20,13 @@ const HandbookPath = "handbook"
 
 // RepoSpec is a repository's orbit.yaml.
 type RepoSpec struct {
-	Version    int                `yaml:"version" json:"version"`
-	Toolchains []string           `yaml:"toolchains" json:"toolchains"`
-	Services   ServicesSpec       `yaml:"services" json:"services"`
-	Prepare    []string           `yaml:"prepare" json:"prepare"`
-	Migrate    []string           `yaml:"migrate" json:"migrate"`
-	Seed       []string           `yaml:"seed" json:"seed"`
-	Env        []EnvOutput        `yaml:"env" json:"env"`
-	Run        map[string]RunSpec `yaml:"run" json:"run"`
+	Version    int          `yaml:"version" json:"version"`
+	Toolchains []string     `yaml:"toolchains" json:"toolchains"`
+	Services   ServicesSpec `yaml:"services" json:"services"`
+	Prepare    []string     `yaml:"prepare" json:"prepare"`
+	Migrate    []string     `yaml:"migrate" json:"migrate"`
+	Seed       []string     `yaml:"seed" json:"seed"`
+	Env        []EnvOutput  `yaml:"env" json:"env"`
 }
 
 // ServicesSpec lists the local services a repo needs.
@@ -51,12 +50,6 @@ type DatabaseSpec struct {
 type EnvOutput struct {
 	Schema string `yaml:"schema" json:"schema"`
 	Write  string `yaml:"write" json:"write"`
-}
-
-// RunSpec is a named dev process.
-type RunSpec struct {
-	Cmd  string `yaml:"cmd" json:"cmd"`
-	Port string `yaml:"port" json:"port"`
 }
 
 var (

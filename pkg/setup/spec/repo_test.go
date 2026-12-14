@@ -37,10 +37,6 @@ seed: []
 env:
   - schema: .env.schema.yaml
     write: .env.local
-run:
-  web:
-    cmd: "bun dev"
-    port: "10010"
 `)
 	rs, ok, err := LoadRepoSpec(good)
 	if err != nil || !ok {
@@ -52,9 +48,6 @@ run:
 	dbs := rs.Services.Postgres.Databases
 	if len(dbs) != 2 || dbs[0].Role != "falak_dev" || dbs[1].Role != "falak_test_role" {
 		t.Fatalf("role default: %+v", dbs)
-	}
-	if rs.Run["web"].Port != "10010" {
-		t.Fatalf("run: %+v", rs.Run)
 	}
 
 	bad := map[string]string{

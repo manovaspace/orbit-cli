@@ -14,13 +14,13 @@ const testDir = "/repo"
 
 func TestRevParseArgs(t *testing.T) {
 	fake := &runnertest.Fake{}
-	fake.On("git -C "+testDir+" rev-parse origin/main", runner.Result{Stdout: "abc123\n"}, nil)
+	fake.On("git -C "+testDir+" rev-parse --verify --end-of-options origin/main", runner.Result{Stdout: "abc123\n"}, nil)
 
 	sha, err := New(fake).RevParse(context.Background(), testDir, "origin/main")
 	if err != nil || sha != "abc123" {
 		t.Fatalf("sha = %q err = %v", sha, err)
 	}
-	want := []string{"-C", testDir, "rev-parse", "origin/main"}
+	want := []string{"-C", testDir, "rev-parse", "--verify", "--end-of-options", "origin/main"}
 	if got := fake.Calls()[0].Args; !reflect.DeepEqual(got, want) {
 		t.Errorf("args = %v, want %v", got, want)
 	}
@@ -52,7 +52,7 @@ func TestLatestTagEmpty(t *testing.T) {
 
 func TestRevParseKeepsGitStderr(t *testing.T) {
 	fake := &runnertest.Fake{}
-	fake.On("git -C "+testDir+" rev-parse origin/main", runner.Result{Stderr: "unknown revision\n"}, errors.New("exit status 128"))
+	fake.On("git -C "+testDir+" rev-parse --verify --end-of-options origin/main", runner.Result{Stderr: "unknown revision\n"}, errors.New("exit status 128"))
 
 	_, err := New(fake).RevParse(context.Background(), testDir, "origin/main")
 	if err == nil || err.Error() != "unknown revision" {
@@ -75,7 +75,7 @@ func TestIsAncestorExitCodes(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &runnertest.Fake{}
-			fake.On("git -C "+testDir+" merge-base --is-ancestor v1.2.3 origin/release", tc.result, tc.err)
+			fake.On("git -C "+testDir+" merge-base --is-ancestor -- v1.2.3 origin/release", tc.result, tc.err)
 			got, err := New(fake).IsAncestor(context.Background(), testDir, "v1.2.3", "origin/release")
 			if tc.wantErr {
 				if err == nil {
@@ -92,8 +92,8 @@ func TestIsAncestorExitCodes(t *testing.T) {
 
 func TestRemoteTagExistsReadsOrigin(t *testing.T) {
 	fake := &runnertest.Fake{}
-	fake.On("git -C "+testDir+" ls-remote --tags origin refs/tags/v1.2.3", runner.Result{Stdout: "abc\trefs/tags/v1.2.3\n"}, nil)
-	fake.On("git -C "+testDir+" ls-remote --tags origin refs/tags/v9.9.9", runner.Result{}, nil)
+	fake.On("git -C "+testDir+" ls-remote --tags -- origin refs/tags/v1.2.3", runner.Result{Stdout: "abc\trefs/tags/v1.2.3\n"}, nil)
+	fake.On("git -C "+testDir+" ls-remote --tags -- origin refs/tags/v9.9.9", runner.Result{}, nil)
 	g := New(fake)
 
 	if ok, err := g.RemoteTagExists(context.Background(), testDir, "v1.2.3"); err != nil || !ok {
@@ -106,13 +106,36 @@ func TestRemoteTagExistsReadsOrigin(t *testing.T) {
 
 func TestFetchQuietOrigin(t *testing.T) {
 	fake := &runnertest.Fake{}
-	fake.On("git -C "+testDir+" fetch --quiet origin +refs/heads/release:refs/remotes/origin/release", runner.Result{}, nil)
+	fake.On("git -C "+testDir+" fetch --quiet -- origin +refs/heads/release:refs/remotes/origin/release", runner.Result{}, nil)
 
 	if err := New(fake).Fetch(context.Background(), testDir, "+refs/heads/release:refs/remotes/origin/release"); err != nil {
 		t.Fatalf("Fetch: %v", err)
 	}
-	want := []string{"-C", testDir, "fetch", "--quiet", "origin", "+refs/heads/release:refs/remotes/origin/release"}
+	want := []string{"-C", testDir, "fetch", "--quiet", "--", "origin", "+refs/heads/release:refs/remotes/origin/release"}
 	if got := fake.Calls()[0].Args; !reflect.DeepEqual(got, want) {
 		t.Errorf("args = %v, want %v", got, want)
+	}
+}
+
+func TestRejectsLeadingDashRefs(t *testing.T) {
+	fake := &runnertest.Fake{}
+	g := New(fake)
+	if _, err := g.RevParse(context.Background(), testDir, "--all"); err == nil {
+		t.Fatal("RevParse accepted leading '-' ref")
+	}
+	if _, err := g.RemoteTagExists(context.Background(), testDir, "--upload-pack=evil"); err == nil {
+		t.Fatal("RemoteTagExists accepted leading '-' tag")
+	}
+	if err := g.Fetch(context.Background(), testDir, "--upload-pack=evil"); err == nil {
+		t.Fatal("Fetch accepted leading '-' refspec")
+	}
+	if _, err := g.IsAncestor(context.Background(), testDir, "--all", "main"); err == nil {
+		t.Fatal("IsAncestor accepted leading '-' ancestor")
+	}
+	if _, err := g.IsAncestor(context.Background(), testDir, "v1.0.0", "--all"); err == nil {
+		t.Fatal("IsAncestor accepted leading '-' descendant")
+	}
+	if len(fake.Calls()) != 0 {
+		t.Fatalf("runner was invoked on invalid ref: %+v", fake.Calls())
 	}
 }

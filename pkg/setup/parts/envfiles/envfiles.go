@@ -6,16 +6,22 @@
 package envfiles
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 
+	"golang.org/x/term"
+
 	"github.com/manovaspace/orbit-cli/pkg/clierr"
 	"github.com/manovaspace/orbit-cli/pkg/env/domain"
+	"github.com/manovaspace/orbit-cli/pkg/istty"
 	"github.com/manovaspace/orbit-cli/pkg/manifest"
 	"github.com/manovaspace/orbit-cli/pkg/setup/engine"
 	"github.com/manovaspace/orbit-cli/pkg/setup/parts/services"
@@ -38,22 +44,30 @@ const (
 // $XDG_CONFIG_HOME/orbit/local.env, tests inject their own.
 type part struct {
 	secretsPath func() (string, error)
+	isTTY       func() bool
+	prompt      func(secretName string, v domain.VariableDef) (string, error)
 }
 
 // New returns the env part. It needs services, which create the Postgres roles whose passwords
 // the postgres: sources read.
 func New() engine.Part {
-	return part{secretsPath: services.LocalSecretsPath}
+	return part{
+		secretsPath: services.LocalSecretsPath,
+		isTTY:       istty.IsInteractiveSession,
+		prompt:      defaultPrompt,
+	}
 }
 
 func (part) Name() string    { return partName }
 func (part) Needs() []string { return []string{"services", "repos"} }
 
-// secretCache reads the local secrets file at most once per Plan.
+// secretCache reads the local secrets file and scoped secret:<name> files at most once per Plan.
 type secretCache struct {
 	path   func() (string, error)
 	loaded bool
+	dir    string
 	values map[string]string
+	scoped map[string]map[string]string
 }
 
 func (c *secretCache) get() (map[string]string, error) {
@@ -69,7 +83,36 @@ func (c *secretCache) get() (map[string]string, error) {
 		return nil, err
 	}
 	c.loaded = true
+	c.dir = filepath.Dir(path)
 	c.values = values
+	return values, nil
+}
+
+func (c *secretCache) scopedPath(name string) (string, error) {
+	if _, err := c.get(); err != nil {
+		return "", err
+	}
+	return filepath.Join(c.dir, "secrets", filepath.FromSlash(name)+".env"), nil
+}
+
+func (c *secretCache) getScoped(name string) (map[string]string, error) {
+	if c.scoped != nil {
+		if m, ok := c.scoped[name]; ok {
+			return m, nil
+		}
+	}
+	path, err := c.scopedPath(name)
+	if err != nil {
+		return nil, err
+	}
+	values, err := services.LocalSecrets(path)
+	if err != nil {
+		return nil, err
+	}
+	if c.scoped == nil {
+		c.scoped = make(map[string]map[string]string)
+	}
+	c.scoped[name] = values
 	return values, nil
 }
 
@@ -200,6 +243,13 @@ func (p part) planOutput(s *engine.State, out spec.EnvOutput, o *output, plan *e
 		}
 	}
 
+	canPrompt := !s.NonInteractive && p.prompt != nil && (p.isTTY == nil || p.isTTY())
+	type missingSecret struct {
+		v          domain.VariableDef
+		secretName string
+	}
+	var missingSecrets []missingSecret
+
 	values := map[string]string{}
 	comments := map[string]string{}
 	for _, v := range schema.Variables {
@@ -207,6 +257,23 @@ func (p part) planOutput(s *engine.State, out spec.EnvOutput, o *output, plan *e
 			continue
 		}
 		if _, ok := existing[v.Name]; ok {
+			continue
+		}
+		if strings.HasPrefix(v.From, fromSecret) && canPrompt {
+			val, hasValue, found, err := o.resolveSecret(v, true)
+			if err != nil {
+				return err
+			}
+			plan.Findings = append(plan.Findings, found...)
+			if hasValue {
+				values[v.Name] = val
+				comments[v.Name] = v.Description
+			} else if len(found) == 0 {
+				missingSecrets = append(missingSecrets, missingSecret{
+					v:          v,
+					secretName: strings.TrimPrefix(v.From, fromSecret),
+				})
+			}
 			continue
 		}
 		val, hasValue, found, err := o.resolve(v)
@@ -264,6 +331,75 @@ func (p part) planOutput(s *engine.State, out spec.EnvOutput, o *output, plan *e
 			},
 		})
 	}
+	if len(missingSecrets) > 0 {
+		plan.Actions = append(plan.Actions, engine.Action{
+			Part:    partName,
+			Subject: o.repo,
+			Summary: "Configure secrets for " + o.display,
+			Do: func(context.Context) error {
+				entered := map[string]string{}
+				enteredComments := map[string]string{}
+				byScope := map[string]map[string]string{}
+				for _, ms := range missingSecrets {
+					val, err := p.prompt(ms.secretName, ms.v)
+					if err != nil {
+						return err
+					}
+					val = strings.TrimSpace(val)
+					if val == "" {
+						continue
+					}
+					entered[ms.v.Name] = val
+					enteredComments[ms.v.Name] = ms.v.Description
+					if byScope[ms.secretName] == nil {
+						byScope[ms.secretName] = map[string]string{}
+					}
+					byScope[ms.secretName][ms.v.Name] = val
+				}
+				if len(entered) == 0 {
+					return nil
+				}
+				for scope, kvs := range byScope {
+					spath, err := o.secrets.scopedPath(scope)
+					if err != nil {
+						return err
+					}
+					cur, err := services.LocalSecrets(spath)
+					if err != nil {
+						return err
+					}
+					for k, v := range kvs {
+						cur[k] = v
+					}
+					if err := services.SaveLocalSecrets(spath, cur); err != nil {
+						return err
+					}
+				}
+				curExists, _, curContent, err := readExisting(s.FS, writePath)
+				if err != nil {
+					return err
+				}
+				if curExists {
+					curMap, err := domain.ParseEnvContent(curContent)
+					if err != nil {
+						return err
+					}
+					for k := range curMap {
+						delete(entered, k)
+					}
+					if len(entered) == 0 {
+						return nil
+					}
+					next := joinContent(curContent, domain.RenderEnv(entered, enteredComments))
+					return writeAtomic(s.FS, writePath, []byte(next))
+				}
+				if err := s.FS.MkdirAll(filepath.Dir(writePath), 0o700); err != nil {
+					return clierr.Wrap(err, clierr.Failed("cannot create "+filepath.Dir(writePath)))
+				}
+				return writeAtomic(s.FS, writePath, []byte(domain.RenderEnv(entered, enteredComments)))
+			},
+		})
+	}
 	return nil
 }
 
@@ -285,18 +421,85 @@ func (o *output) resolve(v domain.VariableDef) (string, bool, []engine.Finding, 
 	case strings.HasPrefix(v.From, fromPostgres):
 		return o.postgres(v, strings.TrimPrefix(v.From, fromPostgres))
 	case strings.HasPrefix(v.From, fromSecret):
-		desc := v.Description
-		if desc == "" {
-			desc = "the feature it serves"
-		}
-		return "", false, []engine.Finding{finding(engine.SeverityWarn,
-			fmt.Sprintf("%s not granted; %s stays off", v.Name, desc),
-			"nothing to do in phase 1")}, nil
+		return o.resolveSecret(v, false)
 	default:
 		return "", false, []engine.Finding{finding(engine.SeverityError,
 			fmt.Sprintf("%s has unknown from: %q", v.Name, v.From),
 			"use from: postgres:<database>, mail or secret:<name>")}, nil
 	}
+}
+
+// resolveSecret resolves from: secret:<name> from:
+//  1. scoped secret file ($XDG_CONFIG_HOME/orbit/secrets/<name>.env)
+//  2. local secrets file ($XDG_CONFIG_HOME/orbit/local.env)
+//  3. process environment
+//
+// When canPrompt is true and no value is found, it returns no finding so the caller can plan
+// an interactive prompt action; otherwise it emits a warning with an actionable Fix.
+func (o *output) resolveSecret(v domain.VariableDef, canPrompt bool) (string, bool, []engine.Finding, error) {
+	finding := func(sev engine.Severity, msg, fix string) engine.Finding {
+		return engine.Finding{Part: partName, Subject: v.Name, Message: msg, Fix: fix, Severity: sev}
+	}
+	secretName := strings.TrimPrefix(v.From, fromSecret)
+	if msg := pathProblem(secretName); msg != "" {
+		return "", false, []engine.Finding{finding(engine.SeverityError,
+			fmt.Sprintf("%s has invalid secret source %q: %s", v.Name, v.From, msg),
+			"use secret:<name> relative to ~/.config/orbit/secrets/")}, nil
+	}
+
+	scoped, err := o.secrets.getScoped(secretName)
+	if err != nil {
+		return "", false, nil, err
+	}
+	if val := scoped[v.Name]; val != "" {
+		return val, true, nil, nil
+	}
+
+	local, err := o.secrets.get()
+	if err != nil {
+		return "", false, nil, err
+	}
+	if val := local[v.Name]; val != "" {
+		return val, true, nil, nil
+	}
+
+	if val := os.Getenv(v.Name); val != "" {
+		return val, true, nil, nil
+	}
+
+	if canPrompt {
+		return "", false, nil, nil
+	}
+
+	desc := v.Description
+	if desc == "" {
+		desc = "the feature it serves"
+	}
+	return "", false, []engine.Finding{finding(engine.SeverityWarn,
+		fmt.Sprintf("%s not granted; %s stays off", v.Name, desc),
+		fmt.Sprintf("add %s=<value> to ~/.config/orbit/secrets/%s.env or %s", v.Name, secretName, o.display))}, nil
+}
+
+func defaultPrompt(secretName string, v domain.VariableDef) (string, error) {
+	label := v.Name
+	if v.Description != "" {
+		label = fmt.Sprintf("%s (%s)", v.Name, v.Description)
+	}
+	fmt.Fprintf(os.Stderr, "Enter %s [secret:%s] (leave blank to skip): ", label, secretName)
+	if v.Type == domain.TypeSecret {
+		raw, err := term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Fprintln(os.Stderr)
+		if err != nil {
+			return "", clierr.Wrap(err, clierr.Failed("cannot read "+v.Name))
+		}
+		return strings.TrimSpace(string(raw)), nil
+	}
+	reader := bufio.NewReader(os.Stdin)
+	line, err := reader.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", clierr.Wrap(err, clierr.Failed("cannot read "+v.Name))
+	}
+	return strings.TrimSpace(line), nil
 }
 
 // postgres builds the connection URL of database db for the role that orbit.yaml declares for it.

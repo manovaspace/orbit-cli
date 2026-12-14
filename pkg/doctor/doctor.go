@@ -12,7 +12,6 @@ import (
 	"github.com/manovaspace/orbit-cli/pkg/doctor/domain"
 	"github.com/manovaspace/orbit-cli/pkg/doctor/infrastructure/execprobe"
 	"github.com/manovaspace/orbit-cli/pkg/doctor/infrastructure/machine"
-	"github.com/manovaspace/orbit-cli/pkg/doctor/infrastructure/recipes"
 	portsdomain "github.com/manovaspace/orbit-cli/pkg/ports/domain"
 	"github.com/manovaspace/orbit-cli/pkg/ports/infrastructure/netprobe"
 	portregistry "github.com/manovaspace/orbit-cli/pkg/ports/infrastructure/registry"
@@ -89,7 +88,6 @@ func NewService(r runner.Runner, out io.Writer, ui application.UI) *application.
 		Ports:    netprobe.New(),
 		Registry: loadPortRegistry,
 		Manifest: manifestfile.New(),
-		Healers:  recipes.NewDefaultRegistry(r),
 		Out:      out,
 		UI:       ui,
 	}

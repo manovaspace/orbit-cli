@@ -116,11 +116,14 @@ func (g *Git) IsClean(ctx context.Context, dir string) (bool, error) {
 
 // LastCommit returns the subject and body of the last commit on branch.
 func (g *Git) LastCommit(ctx context.Context, dir, branch string) (subject, body string, err error) {
-	subjectRes, err := g.run(ctx, dir, "log", "-1", "--pretty=%s", branch)
+	if err := validateRef("branch", branch); err != nil {
+		return "", "", err
+	}
+	subjectRes, err := g.run(ctx, dir, "log", "-1", "--pretty=%s", "--end-of-options", branch, "--")
 	if err != nil {
 		return "", "", gitError(err, subjectRes)
 	}
-	bodyRes, err := g.run(ctx, dir, "log", "-1", "--pretty=%b", branch)
+	bodyRes, err := g.run(ctx, dir, "log", "-1", "--pretty=%b", "--end-of-options", branch, "--")
 	if err != nil {
 		return "", "", gitError(err, bodyRes)
 	}
@@ -129,7 +132,10 @@ func (g *Git) LastCommit(ctx context.Context, dir, branch string) (subject, body
 
 // Push pushes branch to origin and sets its upstream.
 func (g *Git) Push(ctx context.Context, dir, branch string) error {
-	res, err := g.run(ctx, dir, "push", "-u", "origin", branch)
+	if err := validateRef("branch", branch); err != nil {
+		return err
+	}
+	res, err := g.run(ctx, dir, "push", "-u", "--", "origin", branch)
 	if err != nil {
 		return gitError(err, res)
 	}
@@ -138,7 +144,10 @@ func (g *Git) Push(ctx context.Context, dir, branch string) error {
 
 // Checkout switches the working tree to branch.
 func (g *Git) Checkout(ctx context.Context, dir, branch string) error {
-	res, err := g.run(ctx, dir, "checkout", branch)
+	if err := validateRef("branch", branch); err != nil {
+		return err
+	}
+	res, err := g.run(ctx, dir, "checkout", "--end-of-options", branch)
 	if err != nil {
 		return gitError(err, res)
 	}
@@ -157,18 +166,28 @@ func (g *Git) PullFFOnly(ctx context.Context, dir string) error {
 // DeleteBranch runs `branch -d`, falling back to `-D` when git says the branch
 // is not fully merged.
 func (g *Git) DeleteBranch(ctx context.Context, dir, branch string) error {
-	res, err := g.run(ctx, dir, "branch", "-d", branch)
+	if err := validateRef("branch", branch); err != nil {
+		return err
+	}
+	res, err := g.run(ctx, dir, "branch", "-d", "--", branch)
 	if err == nil {
 		return nil
 	}
 	if strings.Contains(res.Stdout, "not fully merged") || strings.Contains(res.Stderr, "not fully merged") {
-		forceRes, forceErr := g.run(ctx, dir, "branch", "-D", branch)
+		forceRes, forceErr := g.run(ctx, dir, "branch", "-D", "--", branch)
 		if forceErr != nil {
 			return gitError(forceErr, forceRes)
 		}
 		return nil
 	}
 	return gitError(err, res)
+}
+
+func validateRef(kind, val string) error {
+	if val == "" || strings.HasPrefix(val, "-") {
+		return clierr.Usage(fmt.Sprintf("invalid %s %q: must not be empty or start with '-'", kind, val))
+	}
+	return nil
 }
 
 // gitError keeps the runner's clierr code and prefers git's own stderr text as

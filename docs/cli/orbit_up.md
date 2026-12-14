@@ -14,6 +14,7 @@ orbit up [flags]
 
 ```
   -h, --help   help for up
+      --json   Print the result as a JSON envelope
 ```
 
 ### Options inherited from parent commands

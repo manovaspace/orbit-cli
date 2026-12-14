@@ -47,7 +47,6 @@ type CoreService struct {
 func CoreServices() []CoreService {
 	return []CoreService{
 		{Name: "Postgres", Host: "127.0.0.1", Port: 10000, URL: "postgres://orbit@localhost:10000/orbit"},
-		{Name: "NATS", Host: "127.0.0.1", Port: 10006, URL: "nats://localhost:10006"},
 		{Name: "Caddy Ingress", Host: "127.0.0.1", Port: 80, URL: "http://localhost:80"},
 		{Name: "Mailpit", Host: "127.0.0.1", Port: 10025, URL: "http://localhost:10025"},
 	}

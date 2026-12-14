@@ -98,7 +98,7 @@ func TestFetchCommand(t *testing.T) {
 
 func TestMergeFFOnlyCommand(t *testing.T) {
 	fake := &runnertest.Fake{}
-	fake.On("git -C /repo merge --ff-only origin/main", runner.Result{Stdout: "Updating abc..def\nFast-forward\n"}, nil)
+	fake.On("git -C /repo merge --ff-only -- origin/main", runner.Result{Stdout: "Updating abc..def\nFast-forward\n"}, nil)
 
 	out, err := New(fake).MergeFFOnly(context.Background(), "/repo", "origin/main")
 	if err != nil {
@@ -106,6 +106,27 @@ func TestMergeFFOnlyCommand(t *testing.T) {
 	}
 	if out == "" {
 		t.Error("expected merge output")
+	}
+	want := []string{"-C", "/repo", "merge", "--ff-only", "--", "origin/main"}
+	if got := fake.Calls()[0].Args; !reflect.DeepEqual(got, want) {
+		t.Errorf("args = %v, want %v", got, want)
+	}
+}
+
+func TestRejectsLeadingDashArgs(t *testing.T) {
+	fake := &runnertest.Fake{}
+	g := New(fake)
+	if _, err := g.MergeFFOnly(context.Background(), "/repo", "--upload-pack=evil"); err == nil {
+		t.Fatal("MergeFFOnly accepted leading '-' ref")
+	}
+	if _, err := g.Clone(context.Background(), "/ws", "--upload-pack=evil", "dest"); err == nil {
+		t.Fatal("Clone accepted leading '-' remoteURL")
+	}
+	if _, err := g.Clone(context.Background(), "/ws", "https://example.com/repo.git", "-dest"); err == nil {
+		t.Fatal("Clone accepted leading '-' dest")
+	}
+	if len(fake.Calls()) != 0 {
+		t.Fatalf("runner was invoked on invalid args: %+v", fake.Calls())
 	}
 }
 

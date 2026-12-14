@@ -108,6 +108,22 @@ func newRun() *runnertest.Fake {
 	return run
 }
 
+func TestHandbookRejectsLeadingDashPaths(t *testing.T) {
+	fsys := newFS(nil)
+	run := newRun()
+	s := &engine.State{Root: "-badroot", Machine: spec.Machine{GitProtocol: "https"}, Run: run, Env: run, FS: fsys}
+	plan, err := part{}.Plan(context.Background(), s)
+	if err != nil {
+		t.Fatalf("Plan: %v", err)
+	}
+	if err := plan.Actions[0].Do(context.Background()); err == nil {
+		t.Fatal("expected error for leading '-' clone dir")
+	}
+	if len(run.Calls()) != 0 {
+		t.Fatalf("runner was invoked on invalid dir: %+v", run.Calls())
+	}
+}
+
 func TestHandbookClonesWithProtocol(t *testing.T) {
 	cases := []struct {
 		protocol string
@@ -136,7 +152,7 @@ func TestHandbookClonesWithProtocol(t *testing.T) {
 			if len(calls) != 1 {
 				t.Fatalf("calls = %+v, want one git clone", calls)
 			}
-			want := []string{"clone", "--filter=blob:none", c.url, filepath.Join(root, "handbook")}
+			want := []string{"clone", "--filter=blob:none", "--", c.url, filepath.Join(root, "handbook")}
 			if calls[0].Name != "git" || !reflect.DeepEqual(calls[0].Args, want) {
 				t.Fatalf("clone = %s %v, want git %v", calls[0].Name, calls[0].Args, want)
 			}

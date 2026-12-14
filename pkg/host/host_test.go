@@ -7,13 +7,10 @@ import (
 
 func okInput() Input {
 	return Input{
-		GOOS:       "linux",
-		GOARCH:     "amd64",
-		OSRelease:  map[string]string{"ID": "ubuntu", "VERSION_ID": "24.04"},
-		Virt:       "native",
-		LoginShell: "/usr/bin/zsh",
-		Home:       "/home/dev",
-		Path:       "/usr/bin:/home/dev/.local/bin",
+		GOOS:      "linux",
+		GOARCH:    "amd64",
+		OSRelease: map[string]string{"ID": "ubuntu", "VERSION_ID": "24.04"},
+		Virt:      "native",
 	}
 }
 
@@ -23,7 +20,6 @@ func TestEvaluate_OK(t *testing.T) {
 		func() Input { i := okInput(); i.OSRelease["VERSION_ID"] = "26.04"; return i }(),
 		func() Input { i := okInput(); i.OSRelease["VERSION_ID"] = "24.04.1"; return i }(),
 		func() Input { i := okInput(); i.Virt = "wsl2"; return i }(),
-		func() Input { i := okInput(); i.LoginShell = "/bin/zsh"; return i }(),
 	} {
 		r := Evaluate(in)
 		if !r.OK {
@@ -70,13 +66,10 @@ func TestEvaluate_Failures(t *testing.T) {
 
 func darwinInput() Input {
 	return Input{
-		GOOS:       "darwin",
-		GOARCH:     "arm64",
-		OSRelease:  map[string]string{},
-		Virt:       "native",
-		LoginShell: "/bin/zsh",
-		Home:       "/Users/dev",
-		Path:       "/usr/bin:/Users/dev/.local/bin",
+		GOOS:      "darwin",
+		GOARCH:    "arm64",
+		OSRelease: map[string]string{},
+		Virt:      "native",
 	}
 }
 
@@ -88,16 +81,6 @@ func TestEvaluate_DarwinOK(t *testing.T) {
 		if !r.OK || r.Platform != "darwin" {
 			t.Fatalf("darwin/%s: expected OK on darwin, got %#v", arch, r)
 		}
-	}
-}
-
-// TestEvaluate_DarwinBashAndNoLocalBinPass: the login shell and ~/.local/bin PATH are no longer host failures.
-func TestEvaluate_DarwinBashAndNoLocalBinPass(t *testing.T) {
-	in := darwinInput()
-	in.LoginShell = "/bin/bash"
-	in.Path = "/usr/bin"
-	if r := Evaluate(in); !r.OK || len(r.Failures) != 0 {
-		t.Fatalf("expected OK on darwin with bash and no ~/.local/bin, got %#v", r.Failures)
 	}
 }
 
@@ -124,7 +107,7 @@ func TestFormat_ListsOnlyFailures(t *testing.T) {
 	in.GOOS = "darwin"
 	in.GOARCH = "386"
 	msg := Format(Evaluate(in))
-	if msg == "" || !strings.Contains(msg, "Orbit supports Ubuntu 24.04 or 26.04 LTS (amd64) and macOS (arm64 or amd64)") || !strings.Contains(msg, "orbit doctor") {
+	if msg == "" || !strings.Contains(msg, "Orbit supports Ubuntu 24.04 or 26.04 LTS (amd64) and macOS (arm64 or amd64).\n") || !strings.Contains(msg, "orbit doctor") {
 		t.Fatalf("unexpected message: %q", msg)
 	}
 	if strings.Contains(msg, "shell") || strings.Contains(msg, "~/.local/bin") || !strings.Contains(msg, "  - arch:") {

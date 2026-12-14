@@ -161,19 +161,13 @@ func TestCreateInvalidEmailIsUsage(t *testing.T) {
 	}
 }
 
-func TestCreateTOTPEmbeddedInMetadata(t *testing.T) {
+func TestCreateTOTPRetired(t *testing.T) {
 	store := &fakeStore{}
 	svc, _, _ := newInviteService(store, fakeOwner{secret: "owner-secret", verified: true})
 
-	res, err := svc.Create(context.Background(), CreateInput{Email: "dev@example.com", Expires: "24h", TOTP: true})
-	if err != nil {
-		t.Fatalf("Create: %v", err)
-	}
-	if res.TOTPSecret == "" || !strings.HasPrefix(res.TOTPURI, "otpauth://totp/") {
-		t.Errorf("unexpected TOTP fields: %+v", res)
-	}
-	if store.records[0].Metadata["otpauth"] == "" {
-		t.Error("expected otpauth metadata on the stored record")
+	_, err := svc.Create(context.Background(), CreateInput{Email: "dev@example.com", Expires: "24h", TOTP: true})
+	if err == nil || clierr.Code(err) != clierr.CodeUsage {
+		t.Fatalf("expected usage error for retired TOTP, got %v", err)
 	}
 }
 

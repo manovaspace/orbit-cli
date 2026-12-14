@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/manovaspace/orbit-cli/pkg/env/domain"
 	"github.com/manovaspace/orbit-cli/pkg/manifest"
 	"github.com/manovaspace/orbit-cli/pkg/setup/engine"
 	"github.com/manovaspace/orbit-cli/pkg/setup/spec"
@@ -263,6 +264,9 @@ func TestEnvSecretIsWarningNotFailure(t *testing.T) {
 	if len(warns) != 1 || !strings.Contains(warns[0].Message, "SIGNING_KEY not granted") {
 		t.Fatalf("warnings = %+v, want one 'SIGNING_KEY not granted' warning", warns)
 	}
+	if strings.Contains(warns[0].Fix, "phase 1") || !strings.Contains(warns[0].Fix, "secrets/signing.env") {
+		t.Fatalf("Fix = %q, want actionable secret file guidance", warns[0].Fix)
+	}
 	apply(t, got)
 	if strings.Contains(content(t, repo+"/.env"), "SIGNING_KEY=") {
 		t.Fatalf("ungranted secret was written with a value")
@@ -426,5 +430,131 @@ func TestNeedsIncludesRepos(t *testing.T) {
 		if !found {
 			t.Fatalf("Needs() = %v, missing %q", got, name)
 		}
+	}
+}
+
+func TestEnvSecretResolvesFromScopedFile(t *testing.T) {
+	repo, s, p := harness(t, "native", goodSecrets())
+	put(t, repo+"/orbit.yaml", orbitWithDB, 0o644)
+	put(t, repo+"/"+schemaRel, `version: "1"
+variables:
+  - name: S3_ENDPOINT
+    type: url
+    from: secret:falak/dev
+    required: true
+  - name: S3_ACCESS_KEY_ID
+    type: secret
+    from: secret:falak/dev
+    required: true
+`, 0o644)
+	secretsPath, err := p.secretsPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scoped := filepath.Join(filepath.Dir(secretsPath), "secrets", "falak", "dev.env")
+	put(t, scoped, "S3_ENDPOINT=https://s3.local.test\nS3_ACCESS_KEY_ID=test-key-id\n", 0o600)
+
+	got := plan(t, p, s)
+	if errs := findings(got, engine.SeverityError); len(errs) != 0 {
+		t.Fatalf("unexpected errors: %+v", errs)
+	}
+	if warns := findings(got, engine.SeverityWarn); len(warns) != 0 {
+		t.Fatalf("unexpected warnings: %+v", warns)
+	}
+	apply(t, got)
+	c := content(t, repo+"/.env")
+	if !hasLine(c, "S3_ENDPOINT=https://s3.local.test") || !hasLine(c, "S3_ACCESS_KEY_ID=test-key-id") {
+		t.Fatalf(".env missing resolved secrets: %q", c)
+	}
+}
+
+func TestEnvSecretResolvesFromLocalEnvAndProcessEnv(t *testing.T) {
+	repo, s, p := harness(t, "native", "LOCAL_KEY=from-local-env\n")
+	put(t, repo+"/orbit.yaml", orbitWithDB, 0o644)
+	put(t, repo+"/"+schemaRel, `version: "1"
+variables:
+  - name: LOCAL_KEY
+    type: secret
+    from: secret:app/dev
+  - name: PROC_KEY
+    type: secret
+    from: secret:app/dev
+`, 0o644)
+	t.Setenv("PROC_KEY", "from-process-env")
+
+	got := plan(t, p, s)
+	if errs := findings(got, engine.SeverityError); len(errs) != 0 {
+		t.Fatalf("unexpected errors: %+v", errs)
+	}
+	apply(t, got)
+	c := content(t, repo+"/.env")
+	if !hasLine(c, "LOCAL_KEY=from-local-env") || !hasLine(c, "PROC_KEY=from-process-env") {
+		t.Fatalf(".env missing resolved secrets: %q", c)
+	}
+}
+
+func TestEnvSecretInteractivePromptPersistsToScopedFileAndEnv(t *testing.T) {
+	repo, s, p := harness(t, "native", "")
+	put(t, repo+"/orbit.yaml", orbitWithDB, 0o644)
+	put(t, repo+"/"+schemaRel, `version: "1"
+variables:
+  - name: S3_ENDPOINT
+    type: url
+    from: secret:falak/dev
+    required: true
+  - name: S3_SECRET_ACCESS_KEY
+    type: secret
+    from: secret:falak/dev
+    required: true
+`, 0o644)
+	p.isTTY = func() bool { return true }
+	p.prompt = func(secretName string, v domain.VariableDef) (string, error) {
+		if secretName != "falak/dev" {
+			t.Fatalf("secretName = %q, want falak/dev", secretName)
+		}
+		if v.Name == "S3_ENDPOINT" {
+			return "https://s3.prompt.test", nil
+		}
+		return "prompted-secret-val", nil
+	}
+
+	got := plan(t, p, s)
+	if errs := findings(got, engine.SeverityError); len(errs) != 0 {
+		t.Fatalf("unexpected errors: %+v", errs)
+	}
+	if warns := findings(got, engine.SeverityWarn); len(warns) != 0 {
+		t.Fatalf("unexpected warnings: %+v", warns)
+	}
+	apply(t, got)
+
+	c := content(t, repo+"/.env")
+	if !hasLine(c, "S3_ENDPOINT=https://s3.prompt.test") || !hasLine(c, "S3_SECRET_ACCESS_KEY=prompted-secret-val") {
+		t.Fatalf(".env missing prompted secrets: %q", c)
+	}
+	secretsPath, _ := p.secretsPath()
+	scoped := filepath.Join(filepath.Dir(secretsPath), "secrets", "falak", "dev.env")
+	sc := content(t, scoped)
+	if !hasLine(sc, "S3_ENDPOINT=https://s3.prompt.test") || !hasLine(sc, "S3_SECRET_ACCESS_KEY=prompted-secret-val") {
+		t.Fatalf("scoped secret file missing prompted secrets: %q", sc)
+	}
+	if m := mode(t, scoped); m != 0o600 {
+		t.Fatalf("scoped secret file mode = %o, want 600", m)
+	}
+}
+
+func TestEnvSecretRejectsEscapingName(t *testing.T) {
+	repo, s, p := harness(t, "native", "")
+	put(t, repo+"/orbit.yaml", orbitWithDB, 0o644)
+	put(t, repo+"/"+schemaRel, `version: "1"
+variables:
+  - name: BAD_SECRET
+    type: secret
+    from: secret:../escape
+`, 0o644)
+
+	got := plan(t, p, s)
+	errs := findings(got, engine.SeverityError)
+	if len(errs) != 1 || !strings.Contains(errs[0].Message, "invalid secret source") {
+		t.Fatalf("errors = %+v, want invalid secret source error", errs)
 	}
 }
