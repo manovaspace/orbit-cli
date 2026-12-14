@@ -4,6 +4,7 @@ package runnertest
 import (
 	"context"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 
@@ -16,6 +17,7 @@ type Call struct {
 	Name        string
 	Args        []string
 	Env         []string
+	Stdin       string
 	Interactive bool
 }
 
@@ -37,6 +39,7 @@ var (
 	_ runner.Runner      = (*Fake)(nil)
 	_ runner.EnvRunner   = (*Fake)(nil)
 	_ runner.Interactive = (*Fake)(nil)
+	_ runner.IORunner    = (*Fake)(nil)
 )
 
 // On registers an answer for command lines that start with prefix. The first
@@ -57,6 +60,34 @@ func (f *Fake) Run(_ context.Context, dir, name string, args ...string) (runner.
 // part of the matched command line.
 func (f *Fake) RunEnv(_ context.Context, dir string, env []string, name string, args ...string) (runner.Result, error) {
 	return f.do(Call{Dir: dir, Name: name, Args: args, Env: env})
+}
+
+// RunWithIO records the call, including the stdin content read from the
+// spec, and answers it like Run. A cancelled context fails before any answer
+// matches, mirroring Exec. Scripted stdout and stderr are written to the
+// spec writers when supplied, so streaming callers observe the output.
+func (f *Fake) RunWithIO(ctx context.Context, dir string, spec runner.IOSpec, name string, args ...string) (runner.Result, error) {
+	stdin := ""
+	if spec.Stdin != nil {
+		if data, err := io.ReadAll(spec.Stdin); err == nil {
+			stdin = string(data)
+		}
+	}
+	line := strings.Join(append([]string{name}, args...), " ")
+	if ctx.Err() != nil {
+		f.mu.Lock()
+		f.calls = append(f.calls, Call{Dir: dir, Name: name, Args: append([]string(nil), args...), Env: copyEnv(spec.Env), Stdin: stdin})
+		f.mu.Unlock()
+		return runner.Result{ExitCode: -1}, fmt.Errorf("%s: %w", line, ctx.Err())
+	}
+	res, err := f.do(Call{Dir: dir, Name: name, Args: args, Env: spec.Env, Stdin: stdin})
+	if spec.Stdout != nil && res.Stdout != "" {
+		_, _ = io.WriteString(spec.Stdout, res.Stdout)
+	}
+	if spec.Stderr != nil && res.Stderr != "" {
+		_, _ = io.WriteString(spec.Stderr, res.Stderr)
+	}
+	return res, err
 }
 
 // RunInteractive records the call with Interactive set and returns the error
@@ -101,6 +132,7 @@ func (f *Fake) Calls() []Call {
 			Name:        c.Name,
 			Args:        append([]string(nil), c.Args...),
 			Env:         copyEnv(c.Env),
+			Stdin:       c.Stdin,
 			Interactive: c.Interactive,
 		}
 	}

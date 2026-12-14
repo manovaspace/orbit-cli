@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
@@ -38,6 +39,23 @@ type Interactive interface {
 	RunInteractive(ctx context.Context, dir string, env []string, name string, args ...string) error
 }
 
+// IOSpec carries the streams for RunWithIO. A nil Stdout or Stderr buffers
+// into the Result; a supplied writer receives the stream live and the
+// matching Result field stays empty. A nil Stdin feeds no input. Env entries
+// merge over the base environment like RunEnv.
+type IOSpec struct {
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
+	Env    []string
+}
+
+// IORunner executes external commands with explicit streams. Streaming
+// callers (log tails, secret stdin) use it instead of buffering everything.
+type IORunner interface {
+	RunWithIO(ctx context.Context, dir string, spec IOSpec, name string, args ...string) (Result, error)
+}
+
 // Exec runs commands with os/exec. A non-nil Env replaces the process
 // environment; nil inherits the caller's environment.
 type Exec struct {
@@ -48,6 +66,7 @@ var (
 	_ Runner      = Exec{}
 	_ EnvRunner   = Exec{}
 	_ Interactive = Exec{}
+	_ IORunner    = Exec{}
 )
 
 // Run executes name with args in dir. It returns a nil error only when the
@@ -80,6 +99,31 @@ func (e Exec) RunEnv(ctx context.Context, dir string, env []string, name string,
 
 	runErr := cmd.Run()
 	res := Result{Stdout: stdout.String(), Stderr: stderr.String(), ExitCode: exitCode(cmd)}
+	return res, mapError(ctx, cmd, runErr, name, args, res.ExitCode)
+}
+
+// RunWithIO executes name with args in dir over the spec streams. Output
+// goes live to any supplied writers and is buffered into the Result only for
+// streams without a writer. Errors follow the same mapping as Run: a process
+// that never started reports ExitCode -1 with a tool error.
+func (e Exec) RunWithIO(ctx context.Context, dir string, spec IOSpec, name string, args ...string) (Result, error) {
+	var stdoutBuf, stderrBuf bytes.Buffer
+	cmd := e.command(ctx, dir, name, args)
+	if spec.Stdin != nil {
+		cmd.Stdin = spec.Stdin
+	}
+	cmd.Stdout = spec.Stdout
+	if cmd.Stdout == nil {
+		cmd.Stdout = &stdoutBuf
+	}
+	cmd.Stderr = spec.Stderr
+	if cmd.Stderr == nil {
+		cmd.Stderr = &stderrBuf
+	}
+	cmd.Env = mergeEnv(e.baseEnv(), spec.Env)
+
+	runErr := cmd.Run()
+	res := Result{Stdout: stdoutBuf.String(), Stderr: stderrBuf.String(), ExitCode: exitCode(cmd)}
 	return res, mapError(ctx, cmd, runErr, name, args, res.ExitCode)
 }
 
