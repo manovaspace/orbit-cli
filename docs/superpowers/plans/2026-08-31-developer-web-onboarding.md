@@ -310,12 +310,12 @@ git commit -m "feat(landing): add dynamic token onboarding view and TOTP QR code
 
 - [ ] **Step 1: Run all tests in `orbit-cli`**
 
-Run: `go test -v ./...` in `/home/opmc/Dev/Manova/orbit/orbit-cli`
+Run: `go test -v ./...` in `orbit/orbit-cli`
 Expected: 100% PASS.
 
 - [ ] **Step 2: Run all tests in `orbit-staff`**
 
-Run: `go test -v ./...` in `/home/opmc/Dev/Manova/orbit/orbit-staff`
+Run: `go test -v ./...` in `orbit/orbit-staff`
 Expected: 100% PASS.
 
 - [ ] **Step 3: Final Commit**
