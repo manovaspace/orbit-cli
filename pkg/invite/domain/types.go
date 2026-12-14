@@ -35,7 +35,7 @@ type InviteClaims struct {
 
 func (c *InviteClaims) IsExpired() bool {
 	if c == nil || c.ExpiresAt.IsZero() {
-		return false
+		return true
 	}
 	return time.Now().UTC().After(c.ExpiresAt)
 }

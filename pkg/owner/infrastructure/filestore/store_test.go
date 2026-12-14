@@ -117,11 +117,26 @@ func TestStore_InsecurePermissions(t *testing.T) {
 	}
 
 	// Make permissions insecure
-	if err := os.Chmod(storePath, 0644); err != nil {
-		t.Fatalf("chmod failed: %v", err)
+	for _, mode := range []os.FileMode{0644, 0640, 0604} {
+		if err := os.Chmod(storePath, mode); err != nil {
+			t.Fatalf("chmod %o failed: %v", mode, err)
+		}
+
+		if err := s.CheckPermissions(); err != domain.ErrInsecurePermissions {
+			t.Fatalf("mode %o CheckPermissions() = %v, want ErrInsecurePermissions", mode, err)
+		}
+		if _, err := s.LoadOwner(); err != domain.ErrInsecurePermissions {
+			t.Fatalf("mode %o LoadOwner() = %v, want ErrInsecurePermissions", mode, err)
+		}
+		if s.IsVerified() {
+			t.Fatalf("mode %o IsVerified() = true, want false", mode)
+		}
 	}
 
-	if err := s.CheckPermissions(); err != domain.ErrInsecurePermissions {
-		t.Fatalf("expected ErrInsecurePermissions, got: %v", err)
+	if err := os.Chmod(storePath, 0600); err != nil {
+		t.Fatalf("chmod 0600 failed: %v", err)
+	}
+	if _, err := s.LoadOwner(); err != nil {
+		t.Fatalf("mode 0600 LoadOwner() failed: %v", err)
 	}
 }

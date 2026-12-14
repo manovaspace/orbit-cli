@@ -221,11 +221,25 @@ func (s *Service) SyncSecrets(ctx context.Context, repo manifest.RepoTarget, sou
 	for _, name := range repo.CISecrets {
 		var value string
 		if name == domain.DeployKeySecret {
-			key, err := s.Files.ReadFile(filepath.Join(keysDir, repo.Name))
+			keyPath, err := resolveDeployKeyPath(keysDir, repo.Name)
+			if err != nil {
+				return 0, fmt.Errorf("secret %s for %s: %w", name, repo.Name, err)
+			}
+			perm, err := s.Files.Perm(keyPath)
+			if err != nil {
+				return 0, fmt.Errorf("secret %s for %s: %w", name, repo.Name, err)
+			}
+			if perm&0o077 != 0 {
+				return 0, fmt.Errorf("secret %s for %s: %s must not be readable by group or others (chmod 600)", name, repo.Name, keyPath)
+			}
+			key, err := s.Files.ReadFile(keyPath)
 			if err != nil {
 				return 0, fmt.Errorf("secret %s for %s: %w", name, repo.Name, err)
 			}
 			value = string(key)
+			if strings.TrimSpace(value) == "" {
+				return 0, fmt.Errorf("secret %s for %s: %s is empty", name, repo.Name, keyPath)
+			}
 		} else {
 			var found bool
 			value, found = source[name]
@@ -242,6 +256,29 @@ func (s *Service) SyncSecrets(ctx context.Context, repo manifest.RepoTarget, sou
 		}
 	}
 	return len(repo.CISecrets), nil
+}
+
+func resolveDeployKeyPath(keysDir, repoName string) (string, error) {
+	if strings.TrimSpace(keysDir) == "" {
+		return "", fmt.Errorf("deploy keys directory is empty")
+	}
+	if repoName == "" || repoName == "." || strings.ContainsAny(repoName, `/\`+"\x00") || strings.Contains(repoName, "..") || filepath.IsAbs(repoName) {
+		return "", fmt.Errorf("invalid repository name %q for deploy key path", repoName)
+	}
+	absDir, err := filepath.Abs(keysDir)
+	if err != nil {
+		return "", fmt.Errorf("resolve deploy keys directory %q: %w", keysDir, err)
+	}
+	keyPath := filepath.Join(keysDir, repoName)
+	absKey, err := filepath.Abs(keyPath)
+	if err != nil {
+		return "", fmt.Errorf("resolve deploy key path for %q: %w", repoName, err)
+	}
+	rel, err := filepath.Rel(absDir, absKey)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.Dir(rel) != "." {
+		return "", fmt.Errorf("deploy key path for %q escapes %q", repoName, keysDir)
+	}
+	return keyPath, nil
 }
 
 // LoadSource reads a KEY=value file. A file readable by group or others is

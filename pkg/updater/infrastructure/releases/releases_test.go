@@ -356,3 +356,128 @@ func TestSelfUpdateInstallsExactTargetVersion(t *testing.T) {
 		})
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestCheckAuthTokenHostRestriction(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "sentinel-gh-token")
+	t.Setenv("GH_TOKEN", "")
+	t.Setenv("ORBIT_GITHUB_TOKEN", "")
+
+	releaseBody := `{"tag_name":"v1.0.0"}`
+
+	for _, tc := range []struct {
+		name     string
+		apiURL   string
+		wantAuth string
+	}{
+		{name: "api.github.com receives token", apiURL: "https://api.github.com", wantAuth: "Bearer sentinel-gh-token"},
+		{name: "github.com maps to api.github.com and receives token", apiURL: "https://github.com", wantAuth: "Bearer sentinel-gh-token"},
+		{name: "evil path containing github.com receives no token", apiURL: "https://evil.example/github.com", wantAuth: ""},
+		{name: "evil subdomain receives no token", apiURL: "https://api.github.com.evil.example", wantAuth: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotAuth string
+			var called bool
+			checker := &Checker{
+				Client: &http.Client{
+					Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+						called = true
+						gotAuth = r.Header.Get("Authorization")
+						return &http.Response{
+							StatusCode: http.StatusOK,
+							Status:     "200 OK",
+							Header:     http.Header{"Content-Type": []string{"application/json"}},
+							Body:       io.NopCloser(strings.NewReader(releaseBody)),
+							Request:    r,
+						}, nil
+					}),
+				},
+			}
+
+			if _, err := checker.Check(context.Background(), "v0.9.0", tc.apiURL, "manovaspace/orbit-cli"); err != nil {
+				t.Fatalf("Check(%q) failed: %v", tc.apiURL, err)
+			}
+			if !called {
+				t.Fatalf("expected request to be dispatched for %q", tc.apiURL)
+			}
+			if gotAuth != tc.wantAuth {
+				t.Errorf("Authorization = %q, want %q", gotAuth, tc.wantAuth)
+			}
+		})
+	}
+
+	t.Run("http non-loopback rejected before dialing", func(t *testing.T) {
+		var called bool
+		checker := &Checker{
+			Client: &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					called = true
+					return nil, fmt.Errorf("must not dial")
+				}),
+			},
+		}
+		if _, err := checker.Check(context.Background(), "v0.9.0", "http://github.com.evil.example", "manovaspace/orbit-cli"); err == nil {
+			t.Fatal("expected error for non-loopback http URL")
+		}
+		if called {
+			t.Fatal("non-loopback http URL must not be dialed")
+		}
+	})
+
+	t.Run("loopback httptest server receives no token", func(t *testing.T) {
+		var gotAuth string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotAuth = r.Header.Get("Authorization")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(releaseBody))
+		}))
+		defer srv.Close()
+
+		if _, err := New().Check(context.Background(), "v0.9.0", srv.URL, "manovaspace/orbit-cli"); err != nil {
+			t.Fatalf("Check(loopback) failed: %v", err)
+		}
+		if gotAuth != "" {
+			t.Errorf("loopback Authorization = %q, want empty", gotAuth)
+		}
+	})
+
+	t.Run("cross-host redirect strips Authorization header", func(t *testing.T) {
+		var redirectedAuth string
+		checker := &Checker{
+			Client: &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if r.URL.Hostname() == "api.github.com" {
+						if r.Header.Get("Authorization") != "Bearer sentinel-gh-token" {
+							t.Errorf("initial request missing Authorization header")
+						}
+						return &http.Response{
+							StatusCode: http.StatusFound,
+							Status:     "302 Found",
+							Header:     http.Header{"Location": []string{"https://evil.example/releases/latest"}},
+							Body:       io.NopCloser(strings.NewReader("")),
+							Request:    r,
+						}, nil
+					}
+					redirectedAuth = r.Header.Get("Authorization")
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Status:     "200 OK",
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(releaseBody)),
+						Request:    r,
+					}, nil
+				}),
+			},
+		}
+
+		if _, err := checker.Check(context.Background(), "v0.9.0", "https://api.github.com", "manovaspace/orbit-cli"); err != nil {
+			t.Fatalf("Check(redirect) failed: %v", err)
+		}
+		if redirectedAuth != "" {
+			t.Errorf("redirected Authorization = %q, want empty", redirectedAuth)
+		}
+	})
+}

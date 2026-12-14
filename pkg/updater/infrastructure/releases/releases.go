@@ -5,6 +5,7 @@ package releases
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -52,14 +53,43 @@ func New() *Checker { return &Checker{} }
 
 func (c *Checker) httpClient() *http.Client {
 	if c.Client != nil {
-		return c.Client
+		copied := *c.Client
+		copied.CheckRedirect = redirectPolicy(c.Client.CheckRedirect)
+		return &copied
 	}
-	return &http.Client{Timeout: 10 * time.Second}
+	return &http.Client{
+		Timeout:       10 * time.Second,
+		CheckRedirect: redirectPolicy(nil),
+	}
+}
+
+func redirectPolicy(existing func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if existing != nil {
+			if err := existing(req, via); err != nil {
+				return err
+			}
+		} else if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		if len(via) > 0 {
+			prev := via[0].URL
+			if !domain.IsTrustedGitHubAPIURL(req.URL.String()) ||
+				!strings.EqualFold(req.URL.Scheme, prev.Scheme) ||
+				!strings.EqualFold(req.URL.Host, prev.Host) {
+				req.Header.Del("Authorization")
+			}
+		}
+		return nil
+	}
 }
 
 // Check queries the release API and decides whether a newer release exists.
 func (c *Checker) Check(ctx context.Context, currentVersion, apiURL, repoSlug string) (*domain.UpdateCheckResult, error) {
 	endpoint := domain.ResolveAPIEndpoint(apiURL, repoSlug)
+	if err := domain.ValidateReleaseAPIURL(endpoint); err != nil {
+		return nil, fmt.Errorf("invalid release API URL: %w", err)
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -68,8 +98,10 @@ func (c *Checker) Check(ctx context.Context, currentVersion, apiURL, repoSlug st
 
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "orbit-cli-updater")
-	if token := GetAuthToken(); token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
+	if domain.IsTrustedGitHubAPIURL(endpoint) {
+		if token := GetAuthToken(); token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
 	}
 
 	resp, err := c.httpClient().Do(req)

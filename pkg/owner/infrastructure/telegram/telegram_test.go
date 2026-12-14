@@ -3,6 +3,8 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -133,4 +135,58 @@ func TestDispatchAdminGrantTelegram_Escaping(t *testing.T) {
 		t.Errorf("expected error when cfg is nil")
 	}
 	_ = cfg
+}
+
+type failingRoundTripper struct {
+	err error
+}
+
+func (f failingRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, f.err
+}
+
+func assertNoTokenInError(t *testing.T, err error, token string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	if strings.Contains(err.Error(), token) {
+		t.Errorf("error leaked bot token: %q", err.Error())
+	}
+	if strings.Contains(fmt.Sprintf("%+v", err), token) {
+		t.Errorf("formatted error leaked bot token: %+v", err)
+	}
+	for cur := err; cur != nil; cur = errors.Unwrap(cur) {
+		if strings.Contains(cur.Error(), token) {
+			t.Errorf("unwrapped error leaked bot token: %q", cur.Error())
+		}
+	}
+}
+
+func TestSendTelegramMessage_RedactsBotTokenOnError(t *testing.T) {
+	const sentinel = "987654:SUPER-SECRET-BOT-TOKEN"
+
+	t.Run("transport error wraps url.Error without token", func(t *testing.T) {
+		client := &http.Client{Transport: failingRoundTripper{err: context.DeadlineExceeded}}
+		err := sendTelegramMessage(context.Background(), client, sentinel, -100123, 0, "hello")
+		assertNoTokenInError(t, err, sentinel)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("expected DeadlineExceeded to remain wrapped, got: %v", err)
+		}
+		if !strings.Contains(err.Error(), "[REDACTED]") {
+			t.Errorf("expected redacted marker in error, got: %q", err.Error())
+		}
+	})
+
+	t.Run("inner transport error echoing token is scrubbed", func(t *testing.T) {
+		client := &http.Client{Transport: failingRoundTripper{err: fmt.Errorf("dial failed for bot%s", sentinel)}}
+		err := sendTelegramMessage(context.Background(), client, sentinel, -100123, 0, "hello")
+		assertNoTokenInError(t, err, sentinel)
+	})
+
+	t.Run("public SendTelegramMessage invalid URL error hides token", func(t *testing.T) {
+		badToken := sentinel + "\ninvalid"
+		err := SendTelegramMessage(context.Background(), badToken, -100123, 0, "hello")
+		assertNoTokenInError(t, err, sentinel)
+	})
 }

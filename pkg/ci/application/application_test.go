@@ -332,3 +332,92 @@ func TestLoadSourceRejectsWideMode(t *testing.T) {
 		t.Errorf("NPM_TOKEN = %q, want abc", source["NPM_TOKEN"])
 	}
 }
+
+func TestSyncSecretsDeployKeyChecks(t *testing.T) {
+	t.Run("rejects wide permissions without calling gh", func(t *testing.T) {
+		for _, mode := range []uint32{0o644, 0o640, 0o604} {
+			keysDir := t.TempDir()
+			files := newFakeFiles()
+			keyPath := filepath.Join(keysDir, "orbit-tg")
+			files.data[keyPath] = []byte("KEYDATA")
+			files.modes[keyPath] = mode
+			commands := newFakeCommand()
+			repo := manifest.RepoTarget{
+				Name:      "orbit-tg",
+				RemoteURL: "git@github.com:manovaspace/orbit-tg.git",
+				CISecrets: []string{"NPM_TOKEN", "DEPLOY_SSH_KEY"},
+			}
+			_, err := newService(commands, files).SyncSecrets(context.Background(), repo, map[string]string{"NPM_TOKEN": "s3cret"}, keysDir)
+			if err == nil {
+				t.Fatalf("mode %o deploy key must be rejected", mode)
+			}
+			if !strings.Contains(err.Error(), "chmod 600") {
+				t.Errorf("error should mention chmod 600: %v", err)
+			}
+			if len(commands.calls) != 0 {
+				t.Errorf("gh must not run when deploy key mode is %o: %+v", mode, commands.calls)
+			}
+		}
+	})
+
+	t.Run("rejects empty or whitespace deploy key", func(t *testing.T) {
+		for _, content := range []string{"", "   \n\t  "} {
+			keysDir := t.TempDir()
+			files := newFakeFiles()
+			keyPath := filepath.Join(keysDir, "orbit-tg")
+			files.data[keyPath] = []byte(content)
+			files.modes[keyPath] = 0o600
+			commands := newFakeCommand()
+			repo := manifest.RepoTarget{
+				Name:      "orbit-tg",
+				RemoteURL: "git@github.com:manovaspace/orbit-tg.git",
+				CISecrets: []string{"DEPLOY_SSH_KEY"},
+			}
+			_, err := newService(commands, files).SyncSecrets(context.Background(), repo, nil, keysDir)
+			if err == nil {
+				t.Fatalf("empty deploy key %q must be rejected", content)
+			}
+			if !strings.Contains(err.Error(), "empty") {
+				t.Errorf("error should mention empty key: %v", err)
+			}
+			if len(commands.calls) != 0 {
+				t.Errorf("gh must not run when deploy key is empty: %+v", commands.calls)
+			}
+		}
+	})
+
+	t.Run("rejects traversal and separator repo names", func(t *testing.T) {
+		keysDir := t.TempDir()
+		for _, name := range []string{"", ".", "..", "../secret", "foo/bar", `foo\bar`, "foo..bar", "/etc/passwd", "bad\x00name"} {
+			files := newFakeFiles()
+			commands := newFakeCommand()
+			repo := manifest.RepoTarget{
+				Name:      name,
+				RemoteURL: "git@github.com:manovaspace/orbit-tg.git",
+				CISecrets: []string{"DEPLOY_SSH_KEY"},
+			}
+			_, err := newService(commands, files).SyncSecrets(context.Background(), repo, nil, keysDir)
+			if err == nil {
+				t.Fatalf("repo name %q must be rejected", name)
+			}
+			if len(commands.calls) != 0 {
+				t.Errorf("gh must not run for repo name %q: %+v", name, commands.calls)
+			}
+		}
+	})
+
+	t.Run("rejects empty keysDir", func(t *testing.T) {
+		commands := newFakeCommand()
+		repo := manifest.RepoTarget{
+			Name:      "orbit-tg",
+			RemoteURL: "git@github.com:manovaspace/orbit-tg.git",
+			CISecrets: []string{"DEPLOY_SSH_KEY"},
+		}
+		if _, err := newService(commands, newFakeFiles()).SyncSecrets(context.Background(), repo, nil, ""); err == nil {
+			t.Fatal("empty keysDir must be rejected")
+		}
+		if len(commands.calls) != 0 {
+			t.Errorf("gh must not run for empty keysDir: %+v", commands.calls)
+		}
+	})
+}

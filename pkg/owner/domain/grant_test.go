@@ -2,6 +2,7 @@ package domain
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -189,6 +190,45 @@ func (m *mockGrantStore) ListActiveGrants(ctx context.Context) ([]*AdminGrant, e
 	return list, nil
 }
 
+func (m *mockGrantStore) RecordFailedAttempt(ctx context.Context, id string) (int, bool, error) {
+	for _, g := range m.grants {
+		if g.ID == id && !g.Used {
+			g.Attempts++
+			maxAttempts := g.MaxAttempts
+			if maxAttempts <= 0 {
+				maxAttempts = DefaultGrantMaxAttempts
+			}
+			if g.Attempts >= maxAttempts {
+				g.Used = true
+				now := time.Now().UTC()
+				g.UsedAt = &now
+				return g.Attempts, true, nil
+			}
+			return g.Attempts, false, nil
+		}
+	}
+	return 0, false, ErrGrantNotFound
+}
+
+func (m *mockGrantStore) ConsumeGrant(ctx context.Context, id string) error {
+	for _, g := range m.grants {
+		if g.ID == id {
+			maxAttempts := g.MaxAttempts
+			if maxAttempts <= 0 {
+				maxAttempts = DefaultGrantMaxAttempts
+			}
+			if g.Used || g.Attempts >= maxAttempts || g.IsExpired() {
+				return ErrGrantAlreadyUsed
+			}
+			g.Used = true
+			now := time.Now().UTC()
+			g.UsedAt = &now
+			return nil
+		}
+	}
+	return ErrGrantNotFound
+}
+
 func TestPersistentGrantManager(t *testing.T) {
 	mockStore := newMockGrantStore()
 	gm := NewPersistentGrantManager(mockStore)
@@ -236,5 +276,51 @@ func TestPersistentGrantManager(t *testing.T) {
 	_, err = gm.VerifyGrant(email, code)
 	if !errors.Is(err, ErrGrantAlreadyUsed) && !errors.Is(err, ErrGrantNotFound) {
 		t.Fatalf("expected ErrGrantAlreadyUsed or ErrGrantNotFound on replay, got %v", err)
+	}
+}
+
+func TestGrantRecord_IsExpired(t *testing.T) {
+	var nilGrant *GrantRecord
+	if !nilGrant.IsExpired() {
+		t.Error("expected nil grant IsExpired() == true")
+	}
+
+	zeroGrant := &GrantRecord{}
+	if !zeroGrant.IsExpired() {
+		t.Error("expected zero ExpiresAt grant IsExpired() == true")
+	}
+
+	pastGrant := &GrantRecord{ExpiresAt: time.Now().UTC().Add(-time.Second)}
+	if !pastGrant.IsExpired() {
+		t.Error("expected past ExpiresAt grant IsExpired() == true")
+	}
+
+	futureGrant := &GrantRecord{ExpiresAt: time.Now().UTC().Add(time.Minute)}
+	if futureGrant.IsExpired() {
+		t.Error("expected future ExpiresAt grant IsExpired() == false")
+	}
+}
+
+func TestGrantRecord_JSONOmitsSecrets(t *testing.T) {
+	rec := &GrantRecord{
+		ID:          "grant-id-1",
+		Email:       "admin@manova.space",
+		CodeHash:    "super-secret-hash",
+		Salt:        "super-secret-salt",
+		Role:        "admin",
+		IssuedAt:    time.Now().UTC(),
+		ExpiresAt:   time.Now().UTC().Add(15 * time.Minute),
+		MaxAttempts: DefaultGrantMaxAttempts,
+	}
+
+	data, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatalf("json.Marshal failed: %v", err)
+	}
+	raw := string(data)
+	for _, forbidden := range []string{"code_hash", "salt", "super-secret-hash", "super-secret-salt"} {
+		if strings.Contains(raw, forbidden) {
+			t.Errorf("serialized GrantRecord must not contain %q, got %s", forbidden, raw)
+		}
 	}
 }

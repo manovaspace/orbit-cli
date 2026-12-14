@@ -46,8 +46,8 @@ var (
 type GrantRecord struct {
 	ID          string     `json:"id"`
 	Email       string     `json:"email"`
-	CodeHash    string     `json:"code_hash"`
-	Salt        string     `json:"salt"`
+	CodeHash    string     `json:"-"`
+	Salt        string     `json:"-"`
 	Role        string     `json:"role"`
 	IssuedAt    time.Time  `json:"issued_at"`
 	ExpiresAt   time.Time  `json:"expires_at"`
@@ -61,12 +61,13 @@ type GrantRecord struct {
 // AdminGrant is an alias for GrantRecord.
 type AdminGrant = GrantRecord
 
-// IsExpired returns true if the grant has passed its expiration timestamp.
+// IsExpired returns true if the grant has passed its expiration timestamp
+// or has no expiration timestamp set.
 func (g *GrantRecord) IsExpired() bool {
 	if g == nil || g.ExpiresAt.IsZero() {
-		return false
+		return true
 	}
-	return time.Now().UTC().After(g.ExpiresAt)
+	return !g.ExpiresAt.After(time.Now().UTC())
 }
 
 // GrantStore defines the persistence interface required by GrantManager.
@@ -75,6 +76,13 @@ type GrantStore interface {
 	GetGrant(ctx context.Context, email, codeHash string) (*AdminGrant, error)
 	MarkUsed(ctx context.Context, id string) error
 	ListActiveGrants(ctx context.Context) ([]*AdminGrant, error)
+}
+
+// GrantAttemptRecorder is an optional extension of GrantStore that persists
+// failed verification attempts and performs atomic single-use grant consumption.
+type GrantAttemptRecorder interface {
+	RecordFailedAttempt(ctx context.Context, id string) (attempts int, burned bool, err error)
+	ConsumeGrant(ctx context.Context, id string) error
 }
 
 // Generate8DigitCode generates a cryptographically secure 8-digit numeric OTP string (10000000-99999999).
@@ -311,10 +319,29 @@ func (m *GrantManager) VerifyGrant(email, submittedCode string) (*GrantRecord, e
 			return nil, ErrGrantExpired
 		}
 
-		rec.Attempts++
+		if rec.MaxAttempts <= 0 {
+			rec.MaxAttempts = DefaultGrantMaxAttempts
+		}
+		if rec.Attempts >= rec.MaxAttempts {
+			delete(m.grants, normEmail)
+			return nil, ErrGrantMaxAttempts
+		}
 
 		expectedHash := HashGrantCode(cleanCode, rec.Salt)
 		if subtle.ConstantTimeCompare([]byte(rec.CodeHash), []byte(expectedHash)) != 1 {
+			if recorder, ok := m.store.(GrantAttemptRecorder); ok {
+				attempts, burned, err := recorder.RecordFailedAttempt(context.Background(), rec.ID)
+				if err != nil {
+					return nil, err
+				}
+				rec.Attempts = attempts
+				if burned || attempts >= rec.MaxAttempts {
+					delete(m.grants, normEmail)
+					return nil, ErrGrantMaxAttempts
+				}
+				return nil, ErrInvalidGrantCode
+			}
+			rec.Attempts++
 			if rec.Attempts >= rec.MaxAttempts {
 				_ = m.store.MarkUsed(context.Background(), rec.ID)
 				delete(m.grants, normEmail)
@@ -323,9 +350,15 @@ func (m *GrantManager) VerifyGrant(email, submittedCode string) (*GrantRecord, e
 			return nil, ErrInvalidGrantCode
 		}
 
-		// Code is valid! Mark used.
-		if err := m.store.MarkUsed(context.Background(), rec.ID); err != nil {
-			return nil, err
+		// Code is valid! Consume atomically when supported.
+		if recorder, ok := m.store.(GrantAttemptRecorder); ok {
+			if err := recorder.ConsumeGrant(context.Background(), rec.ID); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := m.store.MarkUsed(context.Background(), rec.ID); err != nil {
+				return nil, err
+			}
 		}
 		rec.Used = true
 		now := time.Now().UTC()
@@ -348,6 +381,14 @@ func (m *GrantManager) VerifyGrant(email, submittedCode string) (*GrantRecord, e
 	if rec.IsExpired() {
 		delete(m.grants, normEmail)
 		return nil, ErrGrantExpired
+	}
+
+	if rec.MaxAttempts <= 0 {
+		rec.MaxAttempts = DefaultGrantMaxAttempts
+	}
+	if rec.Attempts >= rec.MaxAttempts {
+		delete(m.grants, normEmail)
+		return nil, ErrGrantMaxAttempts
 	}
 
 	rec.Attempts++

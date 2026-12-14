@@ -394,3 +394,149 @@ func TestSMTPMailer_SendOwnerChallenge_EmptyRecipient(t *testing.T) {
 		t.Fatal("expected error for empty recipient email, got nil")
 	}
 }
+
+func TestSMTPMailer_RejectsHeaderInjection(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer l.Close()
+
+	accepted := make(chan struct{}, 1)
+	go func() {
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		_ = conn.Close()
+		accepted <- struct{}{}
+	}()
+
+	host, port, err := net.SplitHostPort(l.Addr().String())
+	if err != nil {
+		t.Fatalf("split host port: %v", err)
+	}
+
+	cases := []struct {
+		name    string
+		from    string
+		to      string
+		subject string
+	}{
+		{"CRLF in From", "Orbit <noreply@manova.space>\r\nBcc: evil@example.com", "dev@manova.space", "ok"},
+		{"LF in From", "Orbit <noreply@manova.space>\nBcc: evil@example.com", "dev@manova.space", "ok"},
+		{"CRLF in Subject", "Orbit <noreply@manova.space>", "dev@manova.space", "Hello\r\nBcc: evil@example.com"},
+		{"LF in Subject", "Orbit <noreply@manova.space>", "dev@manova.space", "Hello\nX-Injected: 1"},
+		{"CRLF in To", "Orbit <noreply@manova.space>", "dev@manova.space\r\nBcc: evil@example.com", "ok"},
+		{"NUL in Subject", "Orbit <noreply@manova.space>", "dev@manova.space", "Hello\x00World"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			mailer := NewSMTPMailer(MailerConfig{
+				Host: host,
+				Port: port,
+				From: tc.from,
+			})
+			err := mailer.sendMultipartEmail(context.Background(), tc.to, tc.subject, "text", "<p>html</p>")
+			if err == nil {
+				t.Fatalf("expected header injection error for %s, got nil", tc.name)
+			}
+			if !strings.Contains(err.Error(), "header") {
+				t.Errorf("expected header validation error, got: %v", err)
+			}
+			select {
+			case <-accepted:
+				t.Fatalf("mailer connected to SMTP server despite invalid header in %s", tc.name)
+			default:
+			}
+		})
+	}
+}
+
+func TestSMTPMailer_NonLoopbackRequiresSTARTTLS(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer l.Close()
+
+	dataCalled := make(chan bool, 1)
+	go func() {
+		conn, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		r := bufio.NewReader(conn)
+		w := bufio.NewWriter(conn)
+		_, _ = w.WriteString("220 mock.remote.smtp Ready\r\n")
+		_ = w.Flush()
+		sawData := false
+		for {
+			line, err := r.ReadString('\n')
+			if err != nil {
+				dataCalled <- sawData
+				return
+			}
+			cmd := strings.ToUpper(strings.TrimSpace(line))
+			switch {
+			case strings.HasPrefix(cmd, "EHLO"), strings.HasPrefix(cmd, "HELO"):
+				_, _ = w.WriteString("250-mock.remote.smtp\r\n250 HELP\r\n")
+			case strings.HasPrefix(cmd, "DATA"):
+				sawData = true
+				_, _ = w.WriteString("354 go\r\n")
+			case strings.HasPrefix(cmd, "QUIT"):
+				_, _ = w.WriteString("221 Bye\r\n")
+				_ = w.Flush()
+				dataCalled <- sawData
+				return
+			default:
+				_, _ = w.WriteString("250 OK\r\n")
+			}
+			_ = w.Flush()
+		}
+	}()
+
+	mailer := NewSMTPMailer(MailerConfig{
+		Host: "mail.example.com",
+		Port: "587",
+		From: "Orbit <noreply@manova.space>",
+	})
+	err = mailer.sendMultipartEmailTo(context.Background(), l.Addr().String(), true, "dev@manova.space", "Subject", "text", "<p>html</p>")
+	if err == nil {
+		t.Fatal("expected STARTTLS required error, got nil")
+	}
+	if !strings.Contains(err.Error(), "STARTTLS") {
+		t.Errorf("expected STARTTLS error, got: %v", err)
+	}
+	select {
+	case sawData := <-dataCalled:
+		if sawData {
+			t.Fatal("SMTP DATA was sent without STARTTLS")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for mock SMTP server")
+	}
+}
+
+func TestIsLoopbackHost(t *testing.T) {
+	tests := []struct {
+		host string
+		want bool
+	}{
+		{"localhost", true},
+		{"LOCALHOST", true},
+		{"127.0.0.1", true},
+		{"127.0.0.2", true},
+		{"::1", true},
+		{"127.0.0.1.evil.example", false},
+		{"mail.manova.space", false},
+		{"192.168.1.10", false},
+	}
+	for _, tc := range tests {
+		if got := isLoopbackHost(tc.host); got != tc.want {
+			t.Errorf("isLoopbackHost(%q) = %v, want %v", tc.host, got, tc.want)
+		}
+	}
+}

@@ -2,7 +2,10 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,15 +71,22 @@ type cachedClaim struct {
 	expiresAt time.Time
 }
 
-// idempotencyCache provides thread-safe, TTL-based caching for claim replay responses.
+const defaultMaxIdempotencyEntries = 1024
+
+// idempotencyCache provides thread-safe, TTL-based bounded caching for claim replay responses.
 type idempotencyCache struct {
-	mu    sync.RWMutex
-	items map[string]cachedClaim
+	mu         sync.RWMutex
+	items      map[string]cachedClaim
+	maxEntries int
 }
 
-func newIdempotencyCache() *idempotencyCache {
+func newIdempotencyCache(maxEntries int) *idempotencyCache {
+	if maxEntries <= 0 {
+		maxEntries = defaultMaxIdempotencyEntries
+	}
 	return &idempotencyCache{
-		items: make(map[string]cachedClaim),
+		items:      make(map[string]cachedClaim),
+		maxEntries: maxEntries,
 	}
 }
 
@@ -88,7 +98,7 @@ func (c *idempotencyCache) Get(key string) (*onboarddomain.ClaimResponse, bool) 
 	if !exists {
 		return nil, false
 	}
-	if time.Now().UTC().After(item.expiresAt) {
+	if !time.Now().UTC().Before(item.expiresAt) {
 		return nil, false
 	}
 
@@ -98,6 +108,9 @@ func (c *idempotencyCache) Get(key string) (*onboarddomain.ClaimResponse, bool) 
 }
 
 func (c *idempotencyCache) Set(key string, resp *onboarddomain.ClaimResponse, ttl time.Duration) {
+	if resp == nil {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -105,11 +118,48 @@ func (c *idempotencyCache) Set(key string, resp *onboarddomain.ClaimResponse, tt
 		ttl = 24 * time.Hour
 	}
 
+	now := time.Now().UTC()
+	for k, v := range c.items {
+		if !now.Before(v.expiresAt) {
+			delete(c.items, k)
+		}
+	}
+	if _, exists := c.items[key]; !exists {
+		for len(c.items) >= c.maxEntries {
+			var (
+				oldestKey string
+				oldestExp time.Time
+				first     = true
+			)
+			for k, v := range c.items {
+				if first || v.expiresAt.Before(oldestExp) {
+					oldestKey = k
+					oldestExp = v.expiresAt
+					first = false
+				}
+			}
+			if first {
+				break
+			}
+			delete(c.items, oldestKey)
+		}
+	}
+
 	respCopy := *resp
 	c.items[key] = cachedClaim{
 		response:  &respCopy,
-		expiresAt: time.Now().UTC().Add(ttl),
+		expiresAt: now.Add(ttl),
 	}
+}
+
+func buildClaimCacheKey(claimID, machineFingerprint, clientIdempKey string) string {
+	h := sha256.New()
+	h.Write([]byte(claimID))
+	h.Write([]byte{0})
+	h.Write([]byte(machineFingerprint))
+	h.Write([]byte{0})
+	h.Write([]byte(clientIdempKey))
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // Server is the HTTP edge service handling onboarding claims and health status.
@@ -210,7 +260,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	s := &Server{
 		config:               cfg,
 		mux:                  http.NewServeMux(),
-		idemCache:            newIdempotencyCache(),
+		idemCache:            newIdempotencyCache(defaultMaxIdempotencyEntries),
 		limiter:              lim,
 		claimIPLimit:         claimIPLimit,
 		claimIPWindow:        claimIPWindow,
@@ -354,25 +404,7 @@ func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 4. Idempotency Key Determination & Cache Lookup
-	idempKey := r.Header.Get("Idempotency-Key")
-	if idempKey == "" {
-		idempKey = r.Header.Get("X-Idempotency-Key")
-	}
-	if idempKey == "" && req.InviteToken != "" {
-		idempKey = invitedomain.ComputeIdempotencyKey(req.InviteToken, req.MachineFingerprint)
-	}
-
-	if idempKey != "" {
-		if cached, ok := s.idemCache.Get(idempKey); ok {
-			cached.IdempotentReplay = true
-			w.Header().Set("Idempotent-Replay", "true")
-			writeJSON(w, http.StatusOK, cached)
-			return
-		}
-	}
-
-	// 5. Token validation
+	// 4. Token validation (must happen before any idempotency cache lookup)
 	if req.InviteToken == "" {
 		writeJSONError(w, http.StatusBadRequest, "missing invite_token", 0)
 		return
@@ -396,19 +428,54 @@ func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 6. Revocation check via Store (if configured)
+	// 5. Revocation check via Store (fail closed on unexpected store errors).
+	// Note: orbit-server exposes no invite-create endpoint; workstation-signed
+	// invites are absent from the server DB, so ErrInviteNotFound is allowed.
 	if s.config.Store != nil {
 		rec, err := s.config.Store.Invites().GetInvite(r.Context(), claims.ID)
-		if err == nil && rec != nil && rec.Revoked {
+		if err != nil {
+			if !errors.Is(err, invitedomain.ErrInviteNotFound) {
+				writeJSONError(w, http.StatusServiceUnavailable, "unable to verify invitation status", 0)
+				return
+			}
+		} else if rec == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "unable to verify invitation status", 0)
+			return
+		} else if rec.Revoked {
 			writeJSONError(w, http.StatusForbidden, "invitation token has been revoked", 0)
 			return
 		}
 	} else if s.config.InviteStore != nil {
 		rec, err := s.config.InviteStore.GetInvite(claims.ID)
-		if err == nil && rec != nil && rec.Revoked {
+		if err != nil {
+			if !errors.Is(err, invitedomain.ErrInviteNotFound) {
+				writeJSONError(w, http.StatusServiceUnavailable, "unable to verify invitation status", 0)
+				return
+			}
+		} else if rec == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "unable to verify invitation status", 0)
+			return
+		} else if rec.Revoked {
 			writeJSONError(w, http.StatusForbidden, "invitation token has been revoked", 0)
 			return
 		}
+	}
+
+	// 6. Idempotency Key Determination & Cache Lookup (bound to verified claims.ID + fingerprint)
+	idempKey := r.Header.Get("Idempotency-Key")
+	if idempKey == "" {
+		idempKey = r.Header.Get("X-Idempotency-Key")
+	}
+	if idempKey == "" {
+		idempKey = invitedomain.ComputeIdempotencyKey(req.InviteToken, req.MachineFingerprint)
+	}
+	cacheKey := buildClaimCacheKey(claims.ID, req.MachineFingerprint, idempKey)
+
+	if cached, ok := s.idemCache.Get(cacheKey); ok {
+		cached.IdempotentReplay = true
+		w.Header().Set("Idempotent-Replay", "true")
+		writeJSON(w, http.StatusOK, cached)
+		return
 	}
 
 	// 7. Enrich request with validated claims data
@@ -441,9 +508,7 @@ func (s *Server) handleClaim(w http.ResponseWriter, r *http.Request) {
 
 	// 9. Cache response for idempotency replay
 	resp.IdempotentReplay = false
-	if idempKey != "" {
-		s.idemCache.Set(idempKey, resp, s.config.IdempotencyTTL)
-	}
+	s.idemCache.Set(cacheKey, resp, s.config.IdempotencyTTL)
 
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -627,15 +692,33 @@ func (s *Server) handleAdminVerify(w http.ResponseWriter, r *http.Request) {
 	writeJSONError(w, http.StatusBadRequest, "invalid verification code", 0)
 }
 
+func (s *Server) requireAdminMasterAuth(r *http.Request) bool {
+	if len(s.config.Secret) == 0 {
+		return false
+	}
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok || token == "" {
+		return false
+	}
+	presented := sha256.Sum256([]byte(token))
+	expected := sha256.Sum256(s.config.Secret)
+	return subtle.ConstantTimeCompare(presented[:], expected[:]) == 1
+}
+
+func isAllowedGrantRole(role string) bool {
+	switch role {
+	case "admin", "maintainer", "superadmin":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) handleAdminGrantCreate(w http.ResponseWriter, r *http.Request) {
-	// 1. Authenticate with root secret or valid token
-	authHeader := r.Header.Get("Authorization")
-	token := strings.TrimPrefix(authHeader, "Bearer ")
-	if strings.TrimSpace(token) != string(s.config.Secret) {
-		if _, err := invitedomain.ValidateToken(token, s.config.Secret); err != nil {
-			writeJSONError(w, http.StatusUnauthorized, "unauthorized: valid master secret or token required", 0)
-			return
-		}
+	// 1. Authenticate strictly with root master secret via Bearer scheme
+	if !s.requireAdminMasterAuth(r) {
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized: valid master secret required", 0)
+		return
 	}
 
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
@@ -647,6 +730,15 @@ func (s *Server) handleAdminGrantCreate(w http.ResponseWriter, r *http.Request) 
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("malformed request JSON: %v", err), 0)
+		return
+	}
+
+	role := strings.TrimSpace(req.Role)
+	if role == "" {
+		role = ownerdomain.DefaultGrantRole
+	}
+	if !isAllowedGrantRole(role) {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("invalid grant role %q", req.Role), 0)
 		return
 	}
 
@@ -662,10 +754,10 @@ func (s *Server) handleAdminGrantCreate(w http.ResponseWriter, r *http.Request) 
 	)
 
 	if req.Code != "" {
-		rec, err = s.config.GrantManager.RegisterGrantWithCode(req.Email, req.Role, req.Code, "remote-owner", ttl)
+		rec, err = s.config.GrantManager.RegisterGrantWithCode(req.Email, role, req.Code, "remote-owner", ttl)
 		codeFormatted = ownerdomain.Format8DigitCode(req.Code)
 	} else {
-		rec, codeFormatted, err = s.config.GrantManager.CreateGrant(req.Email, req.Role, "remote-owner", ttl)
+		rec, codeFormatted, err = s.config.GrantManager.CreateGrant(req.Email, role, "remote-owner", ttl)
 	}
 
 	if err != nil {
@@ -673,6 +765,8 @@ func (s *Server) handleAdminGrantCreate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// Plaintext code is returned exclusively to callers authenticated with the master secret
+	// (required by pkg/client.CreateAdminGrant and cmd/orbit-server end-to-end grant creation).
 	writeJSON(w, http.StatusCreated, map[string]interface{}{
 		"status":     "grant_created",
 		"id":         rec.ID,
@@ -684,14 +778,10 @@ func (s *Server) handleAdminGrantCreate(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleAdminGrantList(w http.ResponseWriter, r *http.Request) {
-	// Authenticate with root secret
-	authHeader := r.Header.Get("Authorization")
-	token := strings.TrimPrefix(authHeader, "Bearer ")
-	if strings.TrimSpace(token) != string(s.config.Secret) {
-		if _, err := invitedomain.ValidateToken(token, s.config.Secret); err != nil {
-			writeJSONError(w, http.StatusUnauthorized, "unauthorized: valid master secret or token required", 0)
-			return
-		}
+	// Authenticate strictly with root master secret via Bearer scheme
+	if !s.requireAdminMasterAuth(r) {
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized: valid master secret required", 0)
+		return
 	}
 
 	email := r.URL.Query().Get("email")
@@ -705,9 +795,15 @@ func (s *Server) handleAdminGrantList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]string{
-		"message": "active grants ledger",
-	})
+	grants, err := s.config.GrantManager.ListActiveGrants()
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to list active grants: %v", err), 0)
+		return
+	}
+	if grants == nil {
+		grants = []*ownerdomain.GrantRecord{}
+	}
+	writeJSON(w, http.StatusOK, grants)
 }
 
 // Start runs the HTTP server on the configured address.

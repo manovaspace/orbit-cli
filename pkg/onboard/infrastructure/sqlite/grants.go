@@ -24,10 +24,11 @@ func NewGrantStore(db *sql.DB) *GrantStore {
 	return &GrantStore{db: db}
 }
 
-// Ensure GrantStore implements domain.GrantStore and owner.GrantStore.
+// Ensure GrantStore implements domain.GrantStore, owner.GrantStore, and owner.GrantAttemptRecorder.
 var (
-	_ domain.GrantStore      = (*GrantStore)(nil)
-	_ ownerdomain.GrantStore = (*GrantStore)(nil)
+	_ domain.GrantStore                = (*GrantStore)(nil)
+	_ ownerdomain.GrantStore           = (*GrantStore)(nil)
+	_ ownerdomain.GrantAttemptRecorder = (*GrantStore)(nil)
 )
 
 // SaveGrant inserts or updates an admin grant record in SQLite.
@@ -66,6 +67,12 @@ func (s *GrantStore) SaveGrant(ctx context.Context, g *ownerdomain.AdminGrant) e
 		g.Role = role
 	}
 
+	maxAttempts := g.MaxAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = ownerdomain.DefaultGrantMaxAttempts
+		g.MaxAttempts = maxAttempts
+	}
+
 	var usedAt *time.Time
 	if g.Used {
 		if g.UsedAt != nil {
@@ -79,8 +86,8 @@ func (s *GrantStore) SaveGrant(ctx context.Context, g *ownerdomain.AdminGrant) e
 
 	query := `
 INSERT INTO admin_grants (
-    id, email, code_hash, salt, role, created_by, used, used_at, created_at, expires_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    id, email, code_hash, salt, role, created_by, used, used_at, attempts, max_attempts, created_at, expires_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
     email = excluded.email,
     code_hash = excluded.code_hash,
@@ -89,6 +96,8 @@ ON CONFLICT(id) DO UPDATE SET
     created_by = excluded.created_by,
     used = excluded.used,
     used_at = excluded.used_at,
+    attempts = excluded.attempts,
+    max_attempts = excluded.max_attempts,
     created_at = excluded.created_at,
     expires_at = excluded.expires_at;`
 
@@ -101,6 +110,8 @@ ON CONFLICT(id) DO UPDATE SET
 		g.CreatedBy,
 		g.Used,
 		usedAt,
+		g.Attempts,
+		maxAttempts,
 		createdAt,
 		expiresAt,
 	)
@@ -126,7 +137,7 @@ func (s *GrantStore) GetGrant(ctx context.Context, email, codeHash string) (*own
 
 	if codeHash != "" {
 		query = `
-SELECT id, email, code_hash, salt, role, created_by, used, used_at, created_at, expires_at
+SELECT id, email, code_hash, salt, role, created_by, used, used_at, attempts, max_attempts, created_at, expires_at
 FROM admin_grants
 WHERE email = ? AND code_hash = ? AND used = 0 AND expires_at > ?
 ORDER BY created_at DESC
@@ -134,7 +145,7 @@ LIMIT 1;`
 		args = []any{normEmail, codeHash, now}
 	} else {
 		query = `
-SELECT id, email, code_hash, salt, role, created_by, used, used_at, created_at, expires_at
+SELECT id, email, code_hash, salt, role, created_by, used, used_at, attempts, max_attempts, created_at, expires_at
 FROM admin_grants
 WHERE email = ? AND used = 0 AND expires_at > ?
 ORDER BY created_at DESC
@@ -179,11 +190,71 @@ func (s *GrantStore) MarkUsed(ctx context.Context, id string) error {
 	return nil
 }
 
+// RecordFailedAttempt atomically increments a grant's failed attempt counter and
+// burns the grant (sets used = 1 and used_at) once attempts reach max_attempts.
+func (s *GrantStore) RecordFailedAttempt(ctx context.Context, id string) (int, bool, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return 0, false, ownerdomain.ErrGrantNotFound
+	}
+
+	now := time.Now().UTC()
+	query := `
+UPDATE admin_grants
+SET attempts = attempts + 1,
+    used = CASE WHEN attempts + 1 >= max_attempts THEN 1 ELSE used END,
+    used_at = CASE WHEN attempts + 1 >= max_attempts THEN ? ELSE used_at END
+WHERE id = ? AND used = 0
+RETURNING attempts, used;`
+
+	var (
+		attempts int
+		burned   bool
+	)
+	err := s.db.QueryRowContext(ctx, query, now, id).Scan(&attempts, &burned)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, false, ownerdomain.ErrGrantNotFound
+		}
+		return 0, false, fmt.Errorf("failed to record failed grant attempt: %w", err)
+	}
+
+	return attempts, burned, nil
+}
+
+// ConsumeGrant atomically marks an active, unburned, unexpired grant as used.
+func (s *GrantStore) ConsumeGrant(ctx context.Context, id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ownerdomain.ErrGrantNotFound
+	}
+
+	now := time.Now().UTC()
+	query := `
+UPDATE admin_grants
+SET used = 1, used_at = ?
+WHERE id = ? AND used = 0 AND attempts < max_attempts AND expires_at > ?;`
+	res, err := s.db.ExecContext(ctx, query, now, id, now)
+	if err != nil {
+		return fmt.Errorf("failed to consume grant: %w", err)
+	}
+
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("failed to check rows affected: %w", err)
+	}
+	if rows == 0 {
+		return ownerdomain.ErrGrantAlreadyUsed
+	}
+
+	return nil
+}
+
 // ListActiveGrants retrieves all active, unused, unexpired admin grants ordered by created_at DESC.
 func (s *GrantStore) ListActiveGrants(ctx context.Context) ([]*ownerdomain.AdminGrant, error) {
 	now := time.Now().UTC()
 	query := `
-SELECT id, email, code_hash, salt, role, created_by, used, used_at, created_at, expires_at
+SELECT id, email, code_hash, salt, role, created_by, used, used_at, attempts, max_attempts, created_at, expires_at
 FROM admin_grants
 WHERE used = 0 AND expires_at > ?
 ORDER BY created_at DESC;`
@@ -234,6 +305,8 @@ func scanGrant(s rowScanner) (*ownerdomain.AdminGrant, error) {
 		&g.CreatedBy,
 		&g.Used,
 		&usedAt,
+		&g.Attempts,
+		&g.MaxAttempts,
 		&createdAt,
 		&expiresAt,
 	)
@@ -247,7 +320,9 @@ func scanGrant(s rowScanner) (*ownerdomain.AdminGrant, error) {
 	}
 	g.IssuedAt = createdAt.UTC()
 	g.ExpiresAt = expiresAt.UTC()
-	g.MaxAttempts = ownerdomain.DefaultGrantMaxAttempts
+	if g.MaxAttempts <= 0 {
+		g.MaxAttempts = ownerdomain.DefaultGrantMaxAttempts
+	}
 
 	return &g, nil
 }

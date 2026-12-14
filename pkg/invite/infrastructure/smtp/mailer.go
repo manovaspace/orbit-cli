@@ -169,6 +169,21 @@ func (m *SMTPMailer) SendOwnerChallenge(ctx context.Context, to string, data dom
 
 // sendMultipartEmail dispatches a multipart/alternative MIME email over SMTP with STARTTLS or implicit TLS.
 func (m *SMTPMailer) sendMultipartEmail(ctx context.Context, to, subject, textBody, htmlBody string) error {
+	addr := net.JoinHostPort(m.cfg.Host, m.cfg.Port)
+	requireSTARTTLS := m.cfg.Port != "465" && !isLoopbackHost(m.cfg.Host)
+	return m.sendMultipartEmailTo(ctx, addr, requireSTARTTLS, to, subject, textBody, htmlBody)
+}
+
+func (m *SMTPMailer) sendMultipartEmailTo(ctx context.Context, addr string, requireSTARTTLS bool, to, subject, textBody, htmlBody string) error {
+	if err := validateHeaderValue("From", m.cfg.From); err != nil {
+		return err
+	}
+	if err := validateHeaderValue("To", to); err != nil {
+		return err
+	}
+	if err := validateHeaderValue("Subject", subject); err != nil {
+		return err
+	}
 	to = strings.TrimSpace(to)
 	if to == "" {
 		return fmt.Errorf("recipient email cannot be empty")
@@ -203,7 +218,6 @@ func (m *SMTPMailer) sendMultipartEmail(ctx context.Context, to, subject, textBo
 	// Closing Boundary
 	fmt.Fprintf(&msg, "--%s--\r\n", boundary)
 
-	addr := net.JoinHostPort(m.cfg.Host, m.cfg.Port)
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	tlsConfig := &tls.Config{
 		ServerName:         m.cfg.Host,
@@ -237,6 +251,8 @@ func (m *SMTPMailer) sendMultipartEmail(ctx context.Context, to, subject, textBo
 			if err := client.StartTLS(tlsConfig); err != nil {
 				return fmt.Errorf("STARTTLS failed on %s: %w", addr, err)
 			}
+		} else if requireSTARTTLS {
+			return fmt.Errorf("STARTTLS is required for non-loopback SMTP server %s but is not supported", addr)
 		}
 	}
 
@@ -273,6 +289,22 @@ func (m *SMTPMailer) sendMultipartEmail(ctx context.Context, to, subject, textBo
 	}
 
 	return client.Quit()
+}
+
+func validateHeaderValue(name, value string) error {
+	if strings.ContainsAny(value, "\r\n\x00") {
+		return fmt.Errorf("invalid %s header: CR/LF/NUL characters are not allowed", name)
+	}
+	return nil
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.TrimSpace(host)
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 func generateBoundary() string {
