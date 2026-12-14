@@ -1,0 +1,10 @@
+Generate the autocompletion script for bash
+
+Usage:
+  orbit completion bash [flags]
+
+Flags:
+  -h, --help   help for bash
+
+Global Flags:
+      --config string   Custom path to Orbit CLI configuration file

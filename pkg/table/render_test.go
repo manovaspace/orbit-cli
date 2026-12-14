@@ -2,6 +2,7 @@ package table
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -255,5 +256,32 @@ func TestTablePagination(t *testing.T) {
 	}
 	if !strings.Contains(out4, "Page 4 of 3") {
 		t.Errorf("expected out of bounds footer, got:\n%s", out4)
+	}
+}
+
+type failAfterWriter struct {
+	failAt int
+	calls  int
+	err    error
+}
+
+func (w *failAfterWriter) Write(p []byte) (int, error) {
+	w.calls++
+	if w.calls >= w.failAt {
+		return 0, w.err
+	}
+	return len(p), nil
+}
+
+func TestTableRenderReturnsWriteError(t *testing.T) {
+	tbl := New(Column{Title: "COL"}).WithPagination(1, 1)
+	tbl.AddDetailRow("detail1", "row1")
+
+	wantErr := errors.New("write boom")
+	for failAt := 1; failAt <= 5; failAt++ {
+		w := &failAfterWriter{failAt: failAt, err: wantErr}
+		if err := tbl.Render(w); !errors.Is(err, wantErr) {
+			t.Fatalf("failAt=%d: Render err = %v, want %v", failAt, err, wantErr)
+		}
 	}
 }

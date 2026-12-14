@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/manovaspace/orbit-cli/pkg/output"
@@ -88,5 +89,20 @@ func TestPortAllocateJSONEnvelope(t *testing.T) {
 	}
 	if result.Port < 10010 || result.Port > 10049 || result.Reserved {
 		t.Fatalf("result = %+v", result)
+	}
+}
+
+func TestPortListOutOfRangePageDoesNotInvertRange(t *testing.T) {
+	useFreeProbe(t)
+	out, err := executePort(t, newPortListCmd, "--root", portFixtureRoot, "--limit", "5", "--page", "99")
+	if err != nil {
+		t.Fatalf("port list: %v\n%s", err, out)
+	}
+	text := out.String()
+	if strings.Contains(text, "56-55") {
+		t.Fatalf("inverted range in output:\n%s", text)
+	}
+	if !strings.Contains(text, "no services on this page") {
+		t.Fatalf("missing empty page message:\n%s", text)
 	}
 }

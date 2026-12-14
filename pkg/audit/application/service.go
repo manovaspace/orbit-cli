@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -56,17 +57,39 @@ type repoScan struct {
 	report domain.Report
 }
 
+// auditRun caches workspace manifest, scan, accepted entries, exceptions, and
+// pins across sub-audits during a single Service.All run.
+type auditRun struct {
+	reposLoaded     bool
+	repos           []Repo
+	reposUnverified []string
+
+	scanLoaded bool
+	scanResult repoScan
+
+	acceptedLoaded bool
+	accepted       []domain.AcceptedEntry
+
+	exceptionsLoaded bool
+	exceptions       []domain.Exception
+
+	pinsLoaded bool
+	pins       domain.Pins
+	pinsErr    error
+}
+
 // All runs every local check, plus the remote checks when remote is true.
 func (s *Service) All(ctx context.Context, remote bool) Result {
+	run := &auditRun{}
 	results := []Result{
-		s.Versions(ctx),
-		s.Deps(ctx, DefaultPackage, remote),
-		s.Usage(ctx, "", false),
-		s.Agents(ctx),
-		s.Tests(ctx, remote),
+		s.versions(ctx, run),
+		s.deps(ctx, DefaultPackage, remote, run),
+		s.usage(ctx, "", false, run),
+		s.agents(ctx, run),
+		s.tests(ctx, remote, run),
 	}
 	if remote {
-		results = append(results, s.Upstream(ctx, true), s.Merges(ctx, DefaultMergedDays, true))
+		results = append(results, s.upstream(ctx, true, run), s.merges(ctx, DefaultMergedDays, true, run))
 	}
 
 	report := domain.NewReport()
@@ -81,15 +104,19 @@ func (s *Service) All(ctx context.Context, remote bool) Result {
 }
 
 // Versions compares each repository against the versions.env pins.
-func (s *Service) Versions(ctx context.Context) (result Result) {
-	scan := s.scan()
+func (s *Service) Versions(ctx context.Context) Result {
+	return s.versions(ctx, nil)
+}
+
+func (s *Service) versions(ctx context.Context, run *auditRun) (result Result) {
+	scan := s.getScan(run)
 	report := scan.report
 	defer func() {
-		s.applyAccepted(&report, "versions")
+		s.applyAcceptedWithRun(&report, "versions", run)
 		result.Report = report
 	}()
 
-	pins, err := s.loadPins()
+	pins, err := s.getPins(run)
 	if err != nil {
 		report.AddUnverified(err.Error())
 		return Result{Report: report}
@@ -97,7 +124,7 @@ func (s *Service) Versions(ctx context.Context) (result Result) {
 	for _, repo := range scan.repos {
 		s.addVersionFindings(&report, repo, pins)
 	}
-	report.Findings = domain.ApplyExceptions(report.Findings, s.loadExceptions())
+	report.Findings = domain.ApplyExceptions(report.Findings, s.getExceptions(run))
 
 	detail := fmt.Sprintf("%d repositories checked against %s", len(scan.repos), PinsPath)
 	if !hasPin(pins) {
@@ -108,14 +135,18 @@ func (s *Service) Versions(ctx context.Context) (result Result) {
 
 // Deps reports resolved versions, shadowed kit exports and forbidden
 // dependency specs. It reads the npm registry only when remote is true.
-func (s *Service) Deps(ctx context.Context, pkg string, remote bool) (result Result) {
+func (s *Service) Deps(ctx context.Context, pkg string, remote bool) Result {
+	return s.deps(ctx, pkg, remote, nil)
+}
+
+func (s *Service) deps(ctx context.Context, pkg string, remote bool, run *auditRun) (result Result) {
 	if strings.TrimSpace(pkg) == "" {
 		pkg = DefaultPackage
 	}
-	scan := s.scan()
+	scan := s.getScan(run)
 	report := scan.report
 	defer func() {
-		s.applyAccepted(&report, "deps")
+		s.applyAcceptedWithRun(&report, "deps", run)
 		result.Report = report
 	}()
 
@@ -200,7 +231,7 @@ func (s *Service) Deps(ctx context.Context, pkg string, remote bool) (result Res
 	if remote {
 		s.addRemoteFinding(ctx, &report, pkg, allResolved)
 	}
-	report.Findings = domain.ApplyExceptions(report.Findings, s.loadExceptions())
+	report.Findings = domain.ApplyExceptions(report.Findings, s.getExceptions(run))
 
 	detail := fmt.Sprintf("%d resolved %s versions", len(allResolved), pkg)
 	if len(allResolved) > 0 {
@@ -211,11 +242,15 @@ func (s *Service) Deps(ctx context.Context, pkg string, remote bool) (result Res
 
 // Usage verifies that named kit imports exist in the installed package and,
 // with unused, lists kit exports nothing imports.
-func (s *Service) Usage(ctx context.Context, symbol string, unused bool) (result Result) {
-	scan := s.scan()
+func (s *Service) Usage(ctx context.Context, symbol string, unused bool) Result {
+	return s.usage(ctx, symbol, unused, nil)
+}
+
+func (s *Service) usage(ctx context.Context, symbol string, unused bool, run *auditRun) (result Result) {
+	scan := s.getScan(run)
 	report := scan.report
 	defer func() {
-		s.applyAccepted(&report, "usage")
+		s.applyAcceptedWithRun(&report, "usage", run)
 		result.Report = report
 	}()
 
@@ -311,7 +346,7 @@ func (s *Service) Usage(ctx context.Context, symbol string, unused bool) (result
 			}
 		}
 	}
-	report.Findings = domain.ApplyExceptions(report.Findings, s.loadExceptions())
+	report.Findings = domain.ApplyExceptions(report.Findings, s.getExceptions(run))
 
 	detail := fmt.Sprintf("%d repositories scanned for kit usage", walked)
 	if symbol != "" {
@@ -320,24 +355,96 @@ func (s *Service) Usage(ctx context.Context, symbol string, unused bool) (result
 	return Result{Report: report, Detail: detail}
 }
 
+func cloneReport(r domain.Report) domain.Report {
+	return domain.Report{
+		SchemaVersion: r.SchemaVersion,
+		Findings:      slices.Clone(r.Findings),
+		Unverified:    slices.Clone(r.Unverified),
+		Accepted:      slices.Clone(r.Accepted),
+	}
+}
+
+func (s *Service) getWorkspaceRepos(run *auditRun) ([]Repo, []string) {
+	if run == nil {
+		return s.workspaceRepos()
+	}
+	if !run.reposLoaded {
+		run.repos, run.reposUnverified = s.workspaceRepos()
+		run.reposLoaded = true
+	}
+	return run.repos, run.reposUnverified
+}
+
+func (s *Service) getScan(run *auditRun) repoScan {
+	if run == nil {
+		return s.scan()
+	}
+	if !run.scanLoaded {
+		run.scanResult = s.scanWithRepos(s.getWorkspaceRepos(run))
+		run.scanLoaded = true
+	}
+	return repoScan{
+		repos:  run.scanResult.repos,
+		report: cloneReport(run.scanResult.report),
+	}
+}
+
+func (s *Service) getAccepted(run *auditRun) []domain.AcceptedEntry {
+	if run == nil {
+		return s.loadAccepted()
+	}
+	if !run.acceptedLoaded {
+		run.accepted = s.loadAccepted()
+		run.acceptedLoaded = true
+	}
+	return run.accepted
+}
+
+func (s *Service) getExceptions(run *auditRun) []domain.Exception {
+	if run == nil {
+		return s.loadExceptions()
+	}
+	if !run.exceptionsLoaded {
+		run.exceptions = s.loadExceptions()
+		run.exceptionsLoaded = true
+	}
+	return run.exceptions
+}
+
+func (s *Service) getPins(run *auditRun) (domain.Pins, error) {
+	if run == nil {
+		return s.loadPins()
+	}
+	if !run.pinsLoaded {
+		run.pins, run.pinsErr = s.loadPins()
+		run.pinsLoaded = true
+	}
+	return run.pins, run.pinsErr
+}
+
 // scan resolves the repository list, records missing clones and stale checkouts.
 func (s *Service) scan() repoScan {
+	if s.Workspace == nil || s.Files == nil {
+		report := domain.NewReport()
+		report.AddUnverified("audit: workspace wiring missing")
+		return repoScan{report: report}
+	}
+	repos, unverified := s.workspaceRepos()
+	return s.scanWithRepos(repos, unverified)
+}
+
+func (s *Service) scanWithRepos(repos []Repo, unverified []string) repoScan {
 	report := domain.NewReport()
 	if s.Workspace == nil || s.Files == nil {
 		report.AddUnverified("audit: workspace wiring missing")
 		return repoScan{report: report}
 	}
-	repos, err := s.Workspace.Repos(s.Root, s.ManifestPath)
-	if err != nil {
-		report.AddUnverified("workspace manifest: " + err.Error())
+	if len(unverified) > 0 {
+		addUnverifiedAll(&report, unverified)
 		return repoScan{report: report}
 	}
 	var present []Repo
 	for _, repo := range repos {
-		repo.Path = strings.ReplaceAll(repo.Path, "\\", "/")
-		if domain.SkipPath(repo.Path) {
-			continue
-		}
 		if !s.Files.Exists(repo.Dir) {
 			report.AddUnverified(repo.Path + ": repository not cloned")
 			continue
@@ -628,11 +735,11 @@ func (s *Service) loadAccepted() []domain.AcceptedEntry {
 	return entries
 }
 
-// applyAccepted moves named UNVERIFIED messages to the accepted list and warns
-// about accepted entries whose until date has passed. Accepted and expired
-// items never change the check's exit code by themselves.
-func (s *Service) applyAccepted(report *domain.Report, check string) {
-	remaining, accepted, expired := domain.ApplyAccepted(check, report.Unverified, s.loadAccepted(), s.now())
+// applyAcceptedWithRun moves named UNVERIFIED messages to the accepted list
+// and warns about accepted entries whose until date has passed. Accepted and
+// expired items never change the check's exit code by themselves.
+func (s *Service) applyAcceptedWithRun(report *domain.Report, check string, run *auditRun) {
+	remaining, accepted, expired := domain.ApplyAccepted(check, report.Unverified, s.getAccepted(run), s.now())
 	report.Unverified = remaining
 	for _, item := range accepted {
 		report.AddAccepted(item)

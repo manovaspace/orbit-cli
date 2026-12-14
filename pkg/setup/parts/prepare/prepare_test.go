@@ -168,6 +168,7 @@ func shCalls(f *runnertest.Fake) []runnertest.Call {
 
 func TestPrepareRunsOnLockfileChangeOnly(t *testing.T) {
 	f := newFixture(t, "native", orbitFull)
+	f.s.NewDatabases = map[string]bool{}
 	f.head("head1")
 	f.ok("bun install")
 	f.ok("bun run db:migrate")
@@ -208,6 +209,7 @@ func TestMigrateEveryRunSeedOnlyOnNewDb(t *testing.T) {
 	// Ruling 1: migrate runs when HEAD moves or a database is new, not on every apply; seed runs only
 	// when a database is new.
 	f := newFixture(t, "native", orbitFull)
+	f.s.NewDatabases = map[string]bool{}
 	f.head("head1")
 	f.ok("bun install")
 	f.ok("bun run db:migrate")
@@ -244,6 +246,16 @@ func TestMigrateEveryRunSeedOnlyOnNewDb(t *testing.T) {
 	}
 	if contains(got, "clients/alpha: bun install") {
 		t.Fatalf("new database planned prepare without a lockfile change: %v", got)
+	}
+}
+
+func TestPlanSurfacesSeedBeforeServicesApply(t *testing.T) {
+	f := newFixture(t, "native", orbitFull)
+	f.head("head1")
+	// s.NewDatabases is nil during --plan / Engine.Check preview before services Apply runs.
+	got := summaries(f.plan(t))
+	if !contains(got, "clients/alpha: bun run db:seed") {
+		t.Fatalf("plan summaries = %v, want seed surfaced during Plan()", got)
 	}
 }
 

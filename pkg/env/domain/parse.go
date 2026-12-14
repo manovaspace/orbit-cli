@@ -74,48 +74,51 @@ func unquoteEnvValue(raw string) string {
 		return ""
 	}
 
-	if strings.HasPrefix(raw, "\"") && strings.HasSuffix(raw, "\"") && len(raw) >= 2 {
-		inner := raw[1 : len(raw)-1]
+	if raw[0] == '"' {
 		var sb strings.Builder
-		sb.Grow(len(inner))
-		for i := 0; i < len(inner); i++ {
-			if inner[i] == '\\' && i+1 < len(inner) {
-				next := inner[i+1]
+		sb.Grow(len(raw))
+		for i := 1; i < len(raw); i++ {
+			if raw[i] == '\\' && i+1 < len(raw) {
+				next := raw[i+1]
 				switch next {
 				case 'n':
 					sb.WriteByte('\n')
-					i++
 				case 'r':
 					sb.WriteByte('\r')
-					i++
 				case 't':
 					sb.WriteByte('\t')
-					i++
 				case '"':
 					sb.WriteByte('"')
-					i++
 				case '\\':
 					sb.WriteByte('\\')
-					i++
 				case '$':
 					sb.WriteByte('$')
-					i++
 				case '`':
 					sb.WriteByte('`')
-					i++
 				default:
 					sb.WriteByte(next)
-					i++
 				}
-			} else {
-				sb.WriteByte(inner[i])
+				i++
+				continue
 			}
+			if raw[i] == '"' {
+				rest := strings.TrimSpace(raw[i+1:])
+				if rest == "" || strings.HasPrefix(rest, "#") {
+					return sb.String()
+				}
+				break
+			}
+			sb.WriteByte(raw[i])
 		}
-		return sb.String()
 	}
 
-	if strings.HasPrefix(raw, "'") && strings.HasSuffix(raw, "'") && len(raw) >= 2 {
-		return raw[1 : len(raw)-1]
+	if raw[0] == '\'' {
+		if end := strings.IndexByte(raw[1:], '\''); end >= 0 {
+			rest := strings.TrimSpace(raw[1+end+1:])
+			if rest == "" || strings.HasPrefix(rest, "#") {
+				return raw[1 : 1+end]
+			}
+		}
 	}
 
 	if commentIdx := strings.Index(raw, " #"); commentIdx != -1 {

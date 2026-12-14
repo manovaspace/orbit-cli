@@ -379,7 +379,7 @@ func commandOutput(ctx context.Context, run runner.Runner, name string, args ...
 		return "", ctxErr
 	}
 	if err != nil {
-		if res.ExitCode != 0 {
+		if res.ExitCode > 0 {
 			return "", nil
 		}
 		return "", err

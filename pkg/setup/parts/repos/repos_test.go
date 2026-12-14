@@ -165,7 +165,6 @@ func answerUpToDate(run *runnertest.Fake, dir string) {
 	run.On("git -C "+dir+" config --local core.hooksPath", runner.Result{Stdout: "/ws/.githooks\n"}, nil)
 	run.On("git -C "+dir+" symbolic-ref --short HEAD", runner.Result{Stdout: "main\n"}, nil)
 	run.On("git -C "+dir+" status --porcelain", runner.Result{}, nil)
-	run.On("git -C "+dir+" fetch --quiet origin main", runner.Result{}, nil)
 	run.On("git -C "+dir+" rev-list --count HEAD..@{u}", runner.Result{Stdout: "0\n"}, nil)
 }
 
@@ -369,24 +368,16 @@ func TestReposFastForwardsOnlyCleanDefault(t *testing.T) {
 		branch     runner.Result
 		branchErr  error
 		status     string
-		fetch      runner.Result
-		fetchErr   error
-		behind     string
+		behind     runner.Result
+		behindErr  error
 		wantAction bool
-		wantFind   string
-		wantFetch  bool
 	}{
-		{name: "behind default clean", branch: runner.Result{Stdout: "main\n"}, behind: "2\n", wantAction: true, wantFetch: true},
-		{name: "feature branch", branch: runner.Result{Stdout: "feature/x\n"}, behind: "2\n"},
-		{name: "detached HEAD", branch: runner.Result{ExitCode: 128}, branchErr: errors.New("exit status 128"), behind: "2\n"},
-		{name: "dirty tree", branch: runner.Result{Stdout: "main\n"}, status: " M file.go\n", behind: "2\n"},
-		{name: "up to date", branch: runner.Result{Stdout: "main\n"}, behind: "0\n", wantFetch: true},
-		{
-			name: "fetch fails", branch: runner.Result{Stdout: "main\n"},
-			fetch:    runner.Result{ExitCode: 128, Stderr: "fatal: unable to access remote\nsecond line"},
-			fetchErr: errors.New("exit status 128"), wantFind: "could not fetch clients/alpha: fatal: unable to access remote",
-			wantFetch: true,
-		},
+		{name: "behind default clean", branch: runner.Result{Stdout: "main\n"}, behind: runner.Result{Stdout: "2\n"}, wantAction: true},
+		{name: "feature branch", branch: runner.Result{Stdout: "feature/x\n"}, behind: runner.Result{Stdout: "2\n"}},
+		{name: "detached HEAD", branch: runner.Result{ExitCode: 128}, branchErr: errors.New("exit status 128"), behind: runner.Result{Stdout: "2\n"}},
+		{name: "dirty tree", branch: runner.Result{Stdout: "main\n"}, status: " M file.go\n", behind: runner.Result{Stdout: "2\n"}},
+		{name: "up to date", branch: runner.Result{Stdout: "main\n"}, behind: runner.Result{Stdout: "0\n"}},
+		{name: "no upstream", branch: runner.Result{Stdout: "main\n"}, behind: runner.Result{ExitCode: 128}, behindErr: errors.New("exit status 128")},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -395,8 +386,7 @@ func TestReposFastForwardsOnlyCleanDefault(t *testing.T) {
 			run.On("git -C "+dir+" config --local core.hooksPath", runner.Result{Stdout: "/ws/.githooks\n"}, nil)
 			run.On("git -C "+dir+" symbolic-ref --short HEAD", c.branch, c.branchErr)
 			run.On("git -C "+dir+" status --porcelain", runner.Result{Stdout: c.status}, nil)
-			run.On("git -C "+dir+" fetch --quiet origin main", c.fetch, c.fetchErr)
-			run.On("git -C "+dir+" rev-list --count HEAD..@{u}", runner.Result{Stdout: c.behind}, nil)
+			run.On("git -C "+dir+" rev-list --count HEAD..@{u}", c.behind, c.behindErr)
 			run.On("git -C "+dir+" merge --ff-only @{u}", runner.Result{}, nil)
 			s := newState(fsys, run, "solo")
 
@@ -407,22 +397,13 @@ func TestReposFastForwardsOnlyCleanDefault(t *testing.T) {
 			if c.wantAction && plan.Actions[0].Summary != "Fast-forward clients/alpha" {
 				t.Fatalf("summary = %q", plan.Actions[0].Summary)
 			}
-			if c.wantFind == "" && len(plan.Findings) != 0 {
+			if len(plan.Findings) != 0 {
 				t.Fatalf("findings = %+v, want none", plan.Findings)
 			}
-			if c.wantFind != "" {
-				if len(plan.Findings) != 1 || plan.Findings[0].Message != c.wantFind || plan.Findings[0].Severity != engine.SeverityWarn {
-					t.Fatalf("findings = %+v, want warning %q", plan.Findings, c.wantFind)
-				}
-			}
-			hasFetch := false
 			for _, line := range calls(run) {
 				if strings.Contains(line, " fetch ") {
-					hasFetch = true
+					t.Fatalf("Plan() must not run git fetch, got call: %s", line)
 				}
-			}
-			if hasFetch != c.wantFetch {
-				t.Fatalf("fetch called = %v, want %v", hasFetch, c.wantFetch)
 			}
 			doAll(t, plan)
 			if c.wantAction {

@@ -44,7 +44,7 @@ func ForLookPath(s *engine.State, lookPath LookPath) (Manager, error) {
 	case "darwin":
 		return &brew{c}, nil
 	case "linux":
-		return &apt{c}, nil
+		return &apt{common: c}, nil
 	}
 	return nil, clierr.Unverified(fmt.Sprintf("no package manager for platform %q", s.Platform))
 }
@@ -78,7 +78,7 @@ func (c common) queryOutput(ctx context.Context, name string, args ...string) (s
 	if err == nil {
 		return res.Stdout, nil
 	}
-	if res.ExitCode != 0 {
+	if res.ExitCode > 0 {
 		return "", nil
 	}
 	return "", err

@@ -268,3 +268,41 @@ func TestValidateValuesSkipsBuildOnlyAndSecretFrom(t *testing.T) {
 		t.Fatalf("expected 0 errors for build-only and secret: from vars, got %+v", errs)
 	}
 }
+
+func TestParseEnvQuotedWithInlineComment(t *testing.T) {
+	content := "" +
+		`DOUBLE="val" # inline comment` + "\n" +
+		`SINGLE='val' # inline comment` + "\n" +
+		`WITH_HASH="a # b" # trailing comment` + "\n" +
+		`EMPTY="" # empty comment` + "\n"
+	parsed, err := ParseEnvContent(content)
+	if err != nil {
+		t.Fatalf("ParseEnvContent: %v", err)
+	}
+	want := map[string]string{
+		"DOUBLE":    "val",
+		"SINGLE":    "val",
+		"WITH_HASH": "a # b",
+		"EMPTY":     "",
+	}
+	for k, w := range want {
+		if parsed[k] != w {
+			t.Errorf("%s = %q, want %q", k, parsed[k], w)
+		}
+	}
+}
+
+func TestValidateValuesRejectsFileURLs(t *testing.T) {
+	schema := &EnvSchema{
+		Version: "1",
+		Variables: []VariableDef{
+			{Name: "TARGET_URL", Type: TypeURL, Required: true},
+		},
+	}
+	for _, raw := range []string{"file:///etc/passwd", "file:/etc/passwd", "file://localhost/etc/passwd"} {
+		errs := ValidateValues(map[string]string{"TARGET_URL": raw}, schema)
+		if len(errs) != 1 || errs[0].Type != "invalid_url" {
+			t.Errorf("ValidateValues(%q) = %+v, want single invalid_url error", raw, errs)
+		}
+	}
+}

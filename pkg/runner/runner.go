@@ -142,7 +142,7 @@ func exitCode(cmd *exec.Cmd) int {
 	if cmd.ProcessState != nil {
 		return cmd.ProcessState.ExitCode()
 	}
-	return 0
+	return -1
 }
 
 // mapError converts the outcome of a finished command into the error contract

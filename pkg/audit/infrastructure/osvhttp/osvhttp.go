@@ -18,6 +18,10 @@ import (
 // DefaultBatchSize is the number of package queries OSV accepts per request.
 const DefaultBatchSize = 1000
 
+// defaultHTTPClient is used when Client.Client is nil so requests never hang
+// indefinitely on the timeout-less http.DefaultClient.
+var defaultHTTPClient = &http.Client{Timeout: 15 * time.Second}
+
 // Client queries OSV over HTTP.
 type Client struct {
 	BaseURL   string
@@ -93,7 +97,7 @@ func (c *Client) query(ctx context.Context, packages []domain.PackageRef) ([]dom
 
 	client := c.Client
 	if client == nil {
-		client = http.DefaultClient
+		client = defaultHTTPClient
 	}
 	response, err := client.Do(request)
 	if err != nil {

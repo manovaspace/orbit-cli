@@ -93,7 +93,7 @@ func Extract(rel string, content string) []Occurrence {
 	case kindEnvExample:
 		hits = envHits(lines)
 	case kindGo:
-		hits = goHits(lines)
+		hits = goHits(strings.Split(stripGoComments(content), "\n"))
 	case kindCaddy:
 		hits = matchLines(lines, loopbackRef, RoleUse)
 	case kindScript:
@@ -174,11 +174,13 @@ func composeItem(raw string) (string, bool) {
 	return item, true
 }
 
-// splitTopLevel splits a mapping on colons that are not inside ${...}, and
-// drops a "/tcp" protocol suffix from the last token.
+// splitTopLevel splits a mapping on colons that are not inside ${...} or
+// [...] (IPv6 bracketed literals), and drops a "/tcp" protocol suffix from the
+// last token.
 func splitTopLevel(s string) []string {
 	var parts []string
 	depth := 0
+	inBracket := false
 	start := 0
 	for i := 0; i < len(s); i++ {
 		switch {
@@ -187,7 +189,11 @@ func splitTopLevel(s string) []string {
 			i++
 		case s[i] == '}' && depth > 0:
 			depth--
-		case s[i] == ':' && depth == 0:
+		case s[i] == '[' && depth == 0:
+			inBracket = true
+		case s[i] == ']' && depth == 0 && inBracket:
+			inBracket = false
+		case s[i] == ':' && depth == 0 && !inBracket:
 			parts = append(parts, s[start:i])
 			start = i + 1
 		}
@@ -228,7 +234,7 @@ var (
 	goLiteral    = regexp.MustCompile("\"((?:[^\"\\\\]|\\\\.)*)\"|`([^`]*)`")
 	goLoopback   = regexp.MustCompile(`(?:localhost|127\.0\.0\.1):(\d+)`)
 	goBindLit    = regexp.MustCompile(`^:(\d+)$`)
-	goNamedPort  = regexp.MustCompile(`(?i)\b[A-Za-z_]*port[A-Za-z_0-9]*\s*(?::=|=|:)\s*(\d+)\b`)
+	goNamedPort  = regexp.MustCompile(`(?i)\b([A-Za-z_]*port[A-Za-z_0-9]*)\s*(?::=|=|:)\s*(\d+)\b`)
 	goEnvDefault = regexp.MustCompile(`(?i)"([A-Za-z_]*port[A-Za-z_]*)"\s*,\s*"(\d+)"`)
 )
 
@@ -320,8 +326,8 @@ func goHits(lines []string) []Occurrence {
 			}
 		}
 		for _, m := range goNamedPort.FindAllStringSubmatch(line, -1) {
-			if port, err := strconv.Atoi(m[1]); err == nil {
-				out = append(out, Occurrence{Line: lineNo, Port: port, Role: RoleBind})
+			if port, err := strconv.Atoi(m[2]); err == nil {
+				out = append(out, Occurrence{Line: lineNo, Port: port, Role: portKeyRole(m[1])})
 			}
 		}
 		for _, m := range goEnvDefault.FindAllStringSubmatch(line, -1) {
@@ -350,4 +356,82 @@ func numbersIn(line int, text string, re *regexp.Regexp, role Role) []Occurrence
 		}
 	}
 	return out
+}
+
+// stripGoComments removes Go line and block comments while preserving string
+// literals and newline positions so line numbers stay intact.
+func stripGoComments(src string) string {
+	var b strings.Builder
+	b.Grow(len(src))
+	const (
+		stateNormal = iota
+		stateLineComment
+		stateBlockComment
+		stateDoubleQuote
+		stateSingleQuote
+		stateRawQuote
+	)
+	state := stateNormal
+	for i := 0; i < len(src); i++ {
+		c := src[i]
+		switch state {
+		case stateNormal:
+			if c == '/' && i+1 < len(src) {
+				if src[i+1] == '/' {
+					state = stateLineComment
+					i++
+					continue
+				}
+				if src[i+1] == '*' {
+					state = stateBlockComment
+					i++
+					continue
+				}
+			}
+			switch c {
+			case '"':
+				state = stateDoubleQuote
+			case '\'':
+				state = stateSingleQuote
+			case '`':
+				state = stateRawQuote
+			}
+			b.WriteByte(c)
+		case stateLineComment:
+			if c == '\n' {
+				state = stateNormal
+				b.WriteByte(c)
+			}
+		case stateBlockComment:
+			if c == '*' && i+1 < len(src) && src[i+1] == '/' {
+				state = stateNormal
+				b.WriteByte(' ')
+				i++
+			} else if c == '\n' {
+				b.WriteByte('\n')
+			}
+		case stateDoubleQuote:
+			b.WriteByte(c)
+			if c == '\\' && i+1 < len(src) {
+				i++
+				b.WriteByte(src[i])
+			} else if c == '"' {
+				state = stateNormal
+			}
+		case stateSingleQuote:
+			b.WriteByte(c)
+			if c == '\\' && i+1 < len(src) {
+				i++
+				b.WriteByte(src[i])
+			} else if c == '\'' {
+				state = stateNormal
+			}
+		case stateRawQuote:
+			b.WriteByte(c)
+			if c == '`' {
+				state = stateNormal
+			}
+		}
+	}
+	return b.String()
 }

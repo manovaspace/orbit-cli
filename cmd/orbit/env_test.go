@@ -93,3 +93,37 @@ func TestEnvSetupJSONEnvelope(t *testing.T) {
 		t.Fatalf("result = %+v", result)
 	}
 }
+
+func TestEnvCheckJSONFailurePreservesData(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("ORBIT_WORKSPACE", root)
+	if err := os.WriteFile(filepath.Join(root, ".env.schema.yaml"), []byte("version: '1'\nvariables:\n - name: PORT\n   type: integer\n   required: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("PORT=not-an-int\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := executeEnv(t, newEnvCheckCmd, root, "--json")
+	if err == nil {
+		t.Fatal("expected env check --json to fail on invalid PORT")
+	}
+	var envelope output.Envelope
+	if err := json.NewDecoder(out).Decode(&envelope); err != nil {
+		t.Fatalf("decode envelope: %v\n%s", err, out)
+	}
+	if envelope.OK || envelope.Data == nil {
+		t.Fatalf("envelope = %+v, want OK=false and non-nil Data", envelope)
+	}
+	data, err := json.Marshal(envelope.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result envapp.CheckResult
+	if err := json.Unmarshal(data, &result); err != nil {
+		t.Fatalf("decode data: %v", err)
+	}
+	if result.ErrorCount != 1 || len(result.Schemas) != 1 {
+		t.Fatalf("result = %+v, want ErrorCount=1 and 1 schema", result)
+	}
+}

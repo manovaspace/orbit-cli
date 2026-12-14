@@ -3,6 +3,7 @@ package domain
 import (
 	"encoding/json"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
@@ -119,8 +120,13 @@ func ParsePackageJSON(data []byte) (PackageJSON, error) {
 		{"workspaces.catalog", workspaces.Catalog},
 	}
 	for _, section := range sections {
-		for name, spec := range section.deps {
-			pkg.Declarations = append(pkg.Declarations, Declaration{Section: section.name, Name: name, Spec: spec})
+		names := make([]string, 0, len(section.deps))
+		for name := range section.deps {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			pkg.Declarations = append(pkg.Declarations, Declaration{Section: section.name, Name: name, Spec: section.deps[name]})
 		}
 	}
 	return pkg, nil

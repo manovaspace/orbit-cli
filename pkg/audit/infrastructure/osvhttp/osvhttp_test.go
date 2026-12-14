@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/manovaspace/orbit-cli/pkg/audit/domain"
 )
@@ -95,5 +96,22 @@ func TestQueryReportsHTTPFailure(t *testing.T) {
 func TestQueryRequiresBaseURL(t *testing.T) {
 	if _, err := New("").Query(context.Background(), nil); err == nil {
 		t.Fatal("empty base URL accepted")
+	}
+}
+
+func TestDefaultHTTPClientHasTimeout(t *testing.T) {
+	if defaultHTTPClient == http.DefaultClient {
+		t.Fatal("defaultHTTPClient must not be http.DefaultClient")
+	}
+	if defaultHTTPClient.Timeout != 15*time.Second {
+		t.Errorf("defaultHTTPClient.Timeout = %v, want 15s", defaultHTTPClient.Timeout)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"results":[{"vulns":[]}]}`))
+	}))
+	defer server.Close()
+	c := &Client{BaseURL: server.URL}
+	if _, err := c.Query(context.Background(), []domain.PackageRef{{Name: "a", Version: "1.0.0", Ecosystem: "npm"}}); err != nil {
+		t.Errorf("Query with nil Client = %v, want nil", err)
 	}
 }

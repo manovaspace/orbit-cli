@@ -169,3 +169,32 @@ func TestGoEnvDefaultUsesKeyRole(t *testing.T) {
 		{2, 10011, RoleBind, false},
 	})
 }
+
+func TestComposeIPv6Mappings(t *testing.T) {
+	content := "services:\n" +
+		"  a:\n" +
+		"    ports:\n" +
+		"      - \"[::1]:10050:8080\"\n" +
+		"      - \"[::]:10051:8080/tcp\"\n" +
+		"      - \"[2001:db8::1]:10052:80\"\n"
+	checkOccurrences(t, "orbit/orbit-infra/docker-compose.yml", content, []want{
+		{4, 10050, RoleBind, false},
+		{5, 10051, RoleBind, true},
+		{6, 10052, RoleBind, false},
+	})
+}
+
+func TestGoCommentsAndClientPorts(t *testing.T) {
+	content := "package x\n" +
+		"// serverPort = 10050\n" +
+		"/* defaultPort = 10051\n" +
+		"   otherPort = 10052 */\n" +
+		"const redisPort = 10334 // trailingPort = 10054\n" +
+		"const defaultServerPort = 10053\n" +
+		"var u = \"http://localhost:10101\"\n"
+	checkOccurrences(t, "clients/manova/waypoint-api/src/server.go", content, []want{
+		{5, 10334, RoleUse, false},
+		{6, 10053, RoleBind, false},
+		{7, 10101, RoleUse, false},
+	})
+}

@@ -98,7 +98,19 @@ func (c sshCheck) Run(ctx context.Context) []domain.DiagnosticResult {
 				FixSuggestion: "Load your SSH key: ssh-add ~/.ssh/id_ed25519.",
 			})
 		default:
-			results = append(results, domain.DiagnosticResult{Category: domain.CategoryAuth, Name: "SSH Agent", Status: domain.StatusOK, Message: "SSH agent socket connected"})
+			msg := "SSH agent check failed"
+			if detail := strings.TrimSpace(addOut.Output); detail != "" {
+				msg = fmt.Sprintf("SSH agent check failed: %s", detail)
+			} else if addErr != nil {
+				msg = fmt.Sprintf("SSH agent check failed: %v", addErr)
+			}
+			results = append(results, domain.DiagnosticResult{
+				Category:      domain.CategoryAuth,
+				Name:          "SSH Agent",
+				Status:        domain.StatusWarning,
+				Message:       msg,
+				FixSuggestion: "Start SSH agent: eval $(ssh-agent -s) && ssh-add.",
+			})
 		}
 	}
 

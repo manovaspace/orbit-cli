@@ -35,10 +35,14 @@ var editorCLIs = []string{"claude", "opencode", "cursor", "codex", "gemini"}
 
 // Upstream reports OSV advisories on resolved lockfile versions and toolchain
 // pins that lag their upstream release. Without remote it makes no request.
-func (s *Service) Upstream(ctx context.Context, remote bool) (result Result) {
+func (s *Service) Upstream(ctx context.Context, remote bool) Result {
+	return s.upstream(ctx, remote, nil)
+}
+
+func (s *Service) upstream(ctx context.Context, remote bool, run *auditRun) (result Result) {
 	report := domain.NewReport()
 	defer func() {
-		s.applyAccepted(&report, "upstream")
+		s.applyAcceptedWithRun(&report, "upstream", run)
 		result.Report = report
 	}()
 	if !remote {
@@ -50,11 +54,11 @@ func (s *Service) Upstream(ctx context.Context, remote bool) (result Result) {
 		report.AddUnverified("upstream: files wiring missing")
 		return Result{Report: report}
 	}
-	pins, err := s.loadPins()
+	pins, err := s.getPins(run)
 	if err != nil {
 		report.AddUnverified(err.Error())
 	}
-	s.addAdvisoryFindings(ctx, &report)
+	s.addAdvisoryFindings(ctx, &report, run)
 
 	checked := 0
 	for _, tool := range []struct {
@@ -95,10 +99,14 @@ func (s *Service) Upstream(ctx context.Context, remote bool) (result Result) {
 
 // Agents checks the handbook gates, the generated editor configuration and
 // the agent runtimes.
-func (s *Service) Agents(ctx context.Context) (result Result) {
+func (s *Service) Agents(ctx context.Context) Result {
+	return s.agents(ctx, nil)
+}
+
+func (s *Service) agents(ctx context.Context, run *auditRun) (result Result) {
 	report := domain.NewReport()
 	defer func() {
-		s.applyAccepted(&report, "agents")
+		s.applyAcceptedWithRun(&report, "agents", run)
 		result.Report = report
 	}()
 	if s.Files == nil || s.Commands == nil {
@@ -243,10 +251,14 @@ func (s *Service) addRootFindings(report *domain.Report) {
 
 // Merges flags merged pull requests whose checks failed or were absent and
 // that carry no override comment.
-func (s *Service) Merges(ctx context.Context, days int, remote bool) (result Result) {
+func (s *Service) Merges(ctx context.Context, days int, remote bool) Result {
+	return s.merges(ctx, days, remote, nil)
+}
+
+func (s *Service) merges(ctx context.Context, days int, remote bool, run *auditRun) (result Result) {
 	report := domain.NewReport()
 	defer func() {
-		s.applyAccepted(&report, "merges")
+		s.applyAcceptedWithRun(&report, "merges", run)
 		result.Report = report
 	}()
 	if !remote {
@@ -256,7 +268,7 @@ func (s *Service) Merges(ctx context.Context, days int, remote bool) (result Res
 	if days <= 0 {
 		days = DefaultMergedDays
 	}
-	repos, unverified := s.workspaceRepos()
+	repos, unverified := s.getWorkspaceRepos(run)
 	addUnverifiedAll(&report, unverified)
 	if s.GitHub == nil {
 		report.AddUnverified("merges: GitHub wiring missing")
@@ -315,17 +327,21 @@ func mergeBypassReason(pr domain.MergedPullRequest) string {
 
 // Tests reports repositories with no test files, excluding the static-only
 // sites, and reads Actions billing on remote runs.
-func (s *Service) Tests(ctx context.Context, remote bool) (result Result) {
+func (s *Service) Tests(ctx context.Context, remote bool) Result {
+	return s.tests(ctx, remote, nil)
+}
+
+func (s *Service) tests(ctx context.Context, remote bool, run *auditRun) (result Result) {
 	report := domain.NewReport()
 	defer func() {
-		s.applyAccepted(&report, "tests")
+		s.applyAcceptedWithRun(&report, "tests", run)
 		result.Report = report
 	}()
 	if s.Files == nil {
 		report.AddUnverified("tests: files wiring missing")
 		return Result{Report: report}
 	}
-	repos, unverified := s.workspaceRepos()
+	repos, unverified := s.getWorkspaceRepos(run)
 	addUnverifiedAll(&report, unverified)
 
 	scanned := 0
@@ -421,11 +437,11 @@ func (s *Service) addCheckAllFindings(report *domain.Report, res CommandResult, 
 }
 
 // addAdvisoryFindings queries OSV for every resolved lockfile version.
-func (s *Service) addAdvisoryFindings(ctx context.Context, report *domain.Report) {
+func (s *Service) addAdvisoryFindings(ctx context.Context, report *domain.Report, run *auditRun) {
 	if s.Files == nil {
 		return
 	}
-	packages := s.resolvedPackages()
+	packages := s.resolvedPackages(run)
 	if len(packages) == 0 {
 		return
 	}
@@ -459,8 +475,8 @@ func (s *Service) addAdvisoryFindings(ctx context.Context, report *domain.Report
 }
 
 // resolvedPackages collects the lockfile versions of every cloned repository.
-func (s *Service) resolvedPackages() []domain.PackageRef {
-	repos, _ := s.workspaceRepos()
+func (s *Service) resolvedPackages(run *auditRun) []domain.PackageRef {
+	repos, _ := s.getWorkspaceRepos(run)
 	seen := map[string]bool{}
 	var out []domain.PackageRef
 	add := func(name, version, ecosystem string) {

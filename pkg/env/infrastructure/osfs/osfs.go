@@ -4,6 +4,7 @@ package osfs
 
 import (
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -49,7 +50,11 @@ func (f *FS) Find(root string) ([]string, error) {
 	var schemas []string
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return err
+			if path == root {
+				return err
+			}
+			slog.Warn("skipping unreadable entry during env schema discovery", "path", path, "error", err)
+			return nil
 		}
 		if d.IsDir() {
 			switch d.Name() {

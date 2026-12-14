@@ -86,7 +86,9 @@ func newEnvCheckCmd() *cobra.Command {
 			})
 			if err != nil {
 				if jsonFlag {
-					_ = output.Write(out, output.Failure(err))
+					env := output.Failure(err)
+					env.Data = result
+					_ = output.Write(out, env)
 					return err
 				}
 				p := render.NewPrinter(out)
