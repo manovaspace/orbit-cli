@@ -125,6 +125,25 @@ func planGoWork(s *engine.State, key string) (engine.Plan, error) {
 	return plan, nil
 }
 
+// RefreshGoWork applies the go.work plan for the key "go.work" in place. It reports whether the
+// file changed and returns the plan findings: a hand-made go.work warns and stays untouched, a
+// stale marked go.work is rewritten with the highest go directive among the selected modules, a
+// missing one is created, and a marked one with no modules is removed. Callers run it after a sync
+// so a module that raised its go directive does not leave a stale go.work that breaks bare go
+// commands until the next setup.
+func RefreshGoWork(ctx context.Context, s *engine.State) (bool, []engine.Finding, error) {
+	plan, err := planGoWork(s, "go.work")
+	if err != nil {
+		return false, nil, err
+	}
+	for _, a := range plan.Actions {
+		if err := a.Do(ctx); err != nil {
+			return false, plan.Findings, err
+		}
+	}
+	return len(plan.Actions) > 0, plan.Findings, nil
+}
+
 // walkModules appends every go.mod at dir or below it, up to maxModuleDepth levels down. Symlinked
 // directories are not followed, and skipped directories are not entered.
 func walkModules(s *engine.State, dir string, depth int, out *[]goModule) error {
