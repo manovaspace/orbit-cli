@@ -1,0 +1,28 @@
+# ADR-047 D1 allowlist for pkg/*/application: raw fmt.Fprint* calls that remain
+# in application services. Format: '<repo-relative path> <count>  # reason'.
+# Entries must be sorted by path. The guard fails when a file grows past its
+# count, when a file with calls is not listed, and when a listed count is
+# stale (lower it as a service migrates prints to progress callbacks).
+# Measured on 2026-12-14.
+#
+# Decision (issue #177 section 1.4): application services print progress and
+# diagnostics only. Command results are typed values that the cmd layer
+# renders through pkg/render, and the cmd layer discards the service writer
+# in --json mode. Migrating every progress print into callbacks is batch
+# work; this guard stops growth and forces each batch to lower its entry.
+pkg/assets/application/service.go 4  # progress and diagnostics via injected writer; results belong to the cmd layer (ADR-047 D1)
+pkg/ci/application/application.go 4  # progress and diagnostics via injected writer; results belong to the cmd layer (ADR-047 D1)
+pkg/config/application/service.go 5  # progress and diagnostics via injected writer; results belong to the cmd layer (ADR-047 D1)
+pkg/dev/application/service.go 11  # progress and diagnostics via injected writer; results belong to the cmd layer (ADR-047 D1)
+pkg/doctor/application/service.go 4  # progress and diagnostics via injected writer; results belong to the cmd layer (ADR-047 D1)
+pkg/env/application/application.go 21  # progress and diagnostics via injected writer; results belong to the cmd layer (ADR-047 D1)
+pkg/invite/application/service.go 1  # progress and diagnostics via injected writer; results belong to the cmd layer (ADR-047 D1)
+pkg/owner/application/service.go 54  # progress and diagnostics via injected writer; results belong to the cmd layer (ADR-047 D1)
+pkg/ports/application/application.go 14  # progress and diagnostics via injected writer; results belong to the cmd layer (ADR-047 D1)
+pkg/pr/application/gate.go 4  # progress and diagnostics via injected writer; results belong to the cmd layer (ADR-047 D1)
+pkg/pr/application/service.go 22  # progress and diagnostics via injected writer; results belong to the cmd layer (ADR-047 D1)
+pkg/release/application/service.go 19  # progress and diagnostics via injected writer; results belong to the cmd layer (ADR-047 D1)
+pkg/release/application/staging.go 4  # progress and diagnostics via injected writer; results belong to the cmd layer (ADR-047 D1)
+pkg/uninstall/application/service.go 16  # progress and diagnostics via injected writer; results belong to the cmd layer (ADR-047 D1)
+pkg/updater/application/service.go 10  # progress and diagnostics via injected writer; results belong to the cmd layer (ADR-047 D1)
+pkg/workspace/application/service.go 13  # progress and diagnostics via injected writer; results belong to the cmd layer (ADR-047 D1)
