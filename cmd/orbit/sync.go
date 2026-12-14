@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 
 	"github.com/manovaspace/orbit-cli/pkg/clierr"
 	"github.com/manovaspace/orbit-cli/pkg/output"
 	"github.com/manovaspace/orbit-cli/pkg/render"
+	rootpart "github.com/manovaspace/orbit-cli/pkg/setup/parts/root"
 	"github.com/manovaspace/orbit-cli/pkg/table"
 	workspaceapp "github.com/manovaspace/orbit-cli/pkg/workspace/application"
 	workspacedomain "github.com/manovaspace/orbit-cli/pkg/workspace/domain"
@@ -90,7 +92,7 @@ func newSyncCmd() *cobra.Command {
 					}))
 				}
 				p := render.NewPrinter(out)
-				renderSyncResult(p, scope, res.Results, "")
+				renderSyncResult(p, scope, res.Results, "", false, nil)
 				return p.Err()
 			}
 
@@ -120,13 +122,18 @@ func newSyncCmd() *cobra.Command {
 					return syncErr
 				}
 				p := render.NewPrinter(out)
-				renderSyncResult(p, scope, res.Results, assetError)
+				renderSyncResult(p, scope, res.Results, assetError, false, nil)
 				if perr := p.Err(); perr != nil {
 					return perr
 				}
 				return syncErr
 			}
+
+			goWorkChanged, goWorkWarnings := refreshGoWorkAfterSync(cmd.Context(), workspaceRoot)
 			if jsonFlag {
+				for _, msg := range goWorkWarnings {
+					fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", msg)
+				}
 				return output.Write(out, output.Success(syncJSON{
 					Scope:      res.Scope,
 					Results:    res.Results,
@@ -136,7 +143,7 @@ func newSyncCmd() *cobra.Command {
 			}
 
 			p := render.NewPrinter(out)
-			renderSyncResult(p, scope, res.Results, assetError)
+			renderSyncResult(p, scope, res.Results, assetError, goWorkChanged, goWorkWarnings)
 			return p.Err()
 		},
 	}
@@ -148,9 +155,29 @@ func newSyncCmd() *cobra.Command {
 	return cmd
 }
 
+// refreshGoWorkAfterSync regenerates the workspace go.work after a clean sync, so a module that
+// raised its go directive does not leave a stale file until the next setup. It is best-effort: a
+// state load failure, a machine workspace that differs from the sync root, or a refresh error
+// returns no change and no messages, and the sync result stands.
+func refreshGoWorkAfterSync(ctx context.Context, workspaceRoot string) (bool, []string) {
+	s, err := newSetupState(ctx, true)
+	if err != nil || s.Root != workspaceRoot {
+		return false, nil
+	}
+	changed, findings, err := rootpart.RefreshGoWork(ctx, s)
+	if err != nil {
+		return false, nil
+	}
+	msgs := make([]string, 0, len(findings))
+	for _, f := range findings {
+		msgs = append(msgs, f.Message)
+	}
+	return changed, msgs
+}
+
 // renderSyncResult writes the per-repository rows the service used to print
 // while it ran, followed by the shared summary line.
-func renderSyncResult(p *render.Printer, scope string, results []workspacedomain.SyncResult, assetError string) {
+func renderSyncResult(p *render.Printer, scope string, results []workspacedomain.SyncResult, assetError string, goWorkChanged bool, goWorkWarnings []string) {
 	p.Title(fmt.Sprintf("Workspace sync — %s", scope))
 
 	if len(results) > 0 {
@@ -182,6 +209,13 @@ func renderSyncResult(p *render.Printer, scope string, results []workspacedomain
 
 	if assetError != "" {
 		p.Line(render.StatusFail, "Assets: "+assetError)
+	}
+
+	if goWorkChanged {
+		p.Line(render.StatusOK, "go.work regenerated")
+	}
+	for _, msg := range goWorkWarnings {
+		p.Line(render.StatusWarn, msg)
 	}
 
 	summary := summarizeSyncResults(results)

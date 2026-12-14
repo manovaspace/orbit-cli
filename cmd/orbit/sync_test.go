@@ -32,7 +32,7 @@ func TestRenderSyncResultIncludesAssetErrorInFailedCount(t *testing.T) {
 	p := render.NewPrinter(&buf)
 	renderSyncResult(p, "all", []workspacedomain.SyncResult{
 		{Name: "repo-a", Path: "repo-a", Success: true},
-	}, "R2 timeout")
+	}, "R2 timeout", false, nil)
 	if err := p.Err(); err != nil {
 		t.Fatalf("render err: %v", err)
 	}

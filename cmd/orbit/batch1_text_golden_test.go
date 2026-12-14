@@ -95,15 +95,15 @@ func TestBatch1TextGoldens(t *testing.T) {
 				{Name: "repo-current", Path: "repo-current", Success: true},
 				{Name: "repo-skipped", Path: "repo-skipped", SkippedReason: workspacedomain.SkipUncommitted},
 				{Name: "repo-failed", Path: "repo-failed", Error: "git fetch origin failed: boom"},
-			}, "")
+			}, "", false, nil)
 		})
 		renderGold(t, "text/sync_empty", func(p *render.Printer) {
-			renderSyncResult(p, "orbit", nil, "")
+			renderSyncResult(p, "orbit", nil, "", false, nil)
 		})
 		renderGold(t, "text/sync_failure", func(p *render.Printer) {
 			renderSyncResult(p, "orbit", []workspacedomain.SyncResult{
 				{Name: "repo-failed", Path: "repo-failed", Error: "git fetch origin failed: boom"},
-			}, "R2 access denied")
+			}, "R2 access denied", false, nil)
 		})
 	})
 
