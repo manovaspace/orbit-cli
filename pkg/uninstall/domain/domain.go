@@ -12,5 +12,6 @@ type Result struct {
 	RemovedCompletions []string `json:"removedCompletions"`
 	RemovedManPages    []string `json:"removedManPages"`
 	PurgedState        []string `json:"purgedState"`
+	PurgedWorkspace    []string `json:"purgedWorkspace,omitempty"`
 	NoBinaries         bool     `json:"noBinaries"`
 }

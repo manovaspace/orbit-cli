@@ -21,6 +21,12 @@ type Updater interface {
 	SelfUpdate(ctx context.Context, targetVersion, repoSlug string) error
 }
 
+// SelfUpdateAPIURLer is optionally implemented by Updaters that accept a
+// custom release API base URL during binary installation.
+type SelfUpdateAPIURLer interface {
+	SelfUpdateWithAPIURL(ctx context.Context, targetVersion, apiURL, repoSlug string) error
+}
+
 // UI carries the decoration cmd/orbit already renders.
 type UI struct {
 	OK    string
@@ -86,7 +92,7 @@ func (s *Service) Check(ctx context.Context, in CheckInput) (*domain.UpdateCheck
 
 // SelfUpdate checks, reports and installs the latest release.
 func (s *Service) SelfUpdate(ctx context.Context, in SelfUpdateInput) (SelfUpdateResult, error) {
-	curVer := "v" + strings.TrimPrefix(in.CurrentVersion, "v")
+	curVer := formatVersion(in.CurrentVersion)
 	fmt.Fprintln(s.out(), s.title("Orbit CLI Self-Update"))
 
 	res, err := s.Updater.Check(ctx, in.CurrentVersion, in.APIURL, in.RepoSlug)
@@ -94,7 +100,7 @@ func (s *Service) SelfUpdate(ctx context.Context, in SelfUpdateInput) (SelfUpdat
 		return SelfUpdateResult{}, clierr.Wrap(err, clierr.Failed("failed to check for updates"))
 	}
 
-	latestVer := "v" + strings.TrimPrefix(res.LatestVersion, "v")
+	latestVer := formatVersion(res.LatestVersion)
 	result := SelfUpdateResult{
 		CurrentVersion: curVer,
 		LatestVersion:  latestVer,
@@ -148,15 +154,25 @@ func (s *Service) SelfUpdate(ctx context.Context, in SelfUpdateInput) (SelfUpdat
 
 	fmt.Fprintf(s.out(), "\n%s\n", s.header("Downloading and installing update..."))
 
-	if err := s.Updater.SelfUpdate(ctx, latestVer, in.RepoSlug); err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "permission denied") {
+	var updateErr error
+	if in.APIURL != "" {
+		if apiUpdater, ok := s.Updater.(SelfUpdateAPIURLer); ok {
+			updateErr = apiUpdater.SelfUpdateWithAPIURL(ctx, latestVer, in.APIURL, in.RepoSlug)
+		} else {
+			updateErr = s.Updater.SelfUpdate(ctx, latestVer, in.RepoSlug)
+		}
+	} else {
+		updateErr = s.Updater.SelfUpdate(ctx, latestVer, in.RepoSlug)
+	}
+	if updateErr != nil {
+		if strings.Contains(strings.ToLower(updateErr.Error()), "permission denied") {
 			execPath := in.ExecutablePath
 			if execPath == "" {
 				execPath = "/usr/local/bin/orbit"
 			}
 			return result, clierr.Failed(fmt.Sprintf("insufficient permissions to replace %s. Try running with sudo: sudo orbit self-update", execPath))
 		}
-		return result, clierr.Wrap(err, clierr.Failed("self-update failed"))
+		return result, clierr.Wrap(updateErr, clierr.Failed("self-update failed"))
 	}
 
 	result.Updated = true
@@ -211,4 +227,12 @@ func (s *Service) code(text string) string {
 		return text
 	}
 	return s.UI.Code(text)
+}
+
+func formatVersion(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" || v == "dev" {
+		return "dev"
+	}
+	return "v" + strings.TrimPrefix(v, "v")
 }

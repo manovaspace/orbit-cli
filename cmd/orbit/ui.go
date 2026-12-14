@@ -219,8 +219,8 @@ func promptConfirm(in io.Reader, out io.Writer, prompt string, defaultVal bool) 
 
 	reader := bufio.NewReader(in)
 	line, err := reader.ReadString('\n')
-	if err != nil {
-		return defaultVal
+	if err != nil && (err != io.EOF || strings.TrimSpace(line) == "") {
+		return false
 	}
 	line = strings.TrimSpace(strings.ToLower(line))
 	if line == "" {

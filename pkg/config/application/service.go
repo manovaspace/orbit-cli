@@ -69,6 +69,9 @@ func (s *Service) Set(path, key, value string) (SetResult, error) {
 	if err := cfg.Set(key, value); err != nil {
 		return SetResult{}, clierr.Usage(err.Error())
 	}
+	if err := cfg.Validate(); err != nil {
+		return SetResult{}, clierr.Usage(err.Error())
+	}
 
 	// The key name decides whether the value is echoed. IsSecretKey on the full
 	// dotted key also matches any ancestor segment, the same rule as Masked.
@@ -173,9 +176,15 @@ func (s *Service) Resolve(opts ResolveOptions) (*domain.ResolvedConfig, error) {
 		path = s.Store.DefaultPath()
 	}
 
-	if data, err := s.Store.Read(path); err == nil {
+	if data, err := s.Store.Read(path); err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			return nil, clierr.Wrap(err, clierr.Failed(fmt.Sprintf("failed to read configuration file %q", path)))
+		}
+	} else {
 		var rawMap map[string]interface{}
-		_ = yaml.Unmarshal(data, &rawMap)
+		if err := yaml.Unmarshal(data, &rawMap); err != nil {
+			return nil, clierr.Wrap(err, clierr.Failed(fmt.Sprintf("failed to parse configuration file %q", path)))
+		}
 
 		var fileCfg domain.Config
 		fileCfg.Version = cfg.Version
@@ -187,84 +196,85 @@ func (s *Service) Resolve(opts ResolveOptions) (*domain.ResolvedConfig, error) {
 		fileCfg.Dev = cfg.Dev
 		fileCfg.Custom = make(map[string]interface{})
 
-		if err := yaml.Unmarshal(data, &fileCfg); err == nil {
-			if sMap, ok := rawMap["server"].(map[string]interface{}); ok {
-				if _, ok := sMap["url"]; ok {
-					cfg.Server.URL = fileCfg.Server.URL
-					entriesMap["server.url"] = &domain.ConfigEntry{Key: "server.url", Value: cfg.Server.URL, Type: "string", Source: domain.SourceUserFile, SourceRef: path}
-				}
-				if _, ok := sMap["timeout"]; ok {
-					cfg.Server.Timeout = fileCfg.Server.Timeout
-					entriesMap["server.timeout"] = &domain.ConfigEntry{Key: "server.timeout", Value: cfg.Server.Timeout.String(), Type: "duration", Source: domain.SourceUserFile, SourceRef: path}
-				}
+		if err := yaml.Unmarshal(data, &fileCfg); err != nil {
+			return nil, clierr.Wrap(err, clierr.Failed(fmt.Sprintf("failed to parse configuration file %q", path)))
+		}
+		if sMap, ok := rawMap["server"].(map[string]interface{}); ok {
+			if _, ok := sMap["url"]; ok {
+				cfg.Server.URL = fileCfg.Server.URL
+				entriesMap["server.url"] = &domain.ConfigEntry{Key: "server.url", Value: cfg.Server.URL, Type: "string", Source: domain.SourceUserFile, SourceRef: path}
 			}
-			if stMap, ok := rawMap["staff"].(map[string]interface{}); ok {
-				if _, ok := stMap["url"]; ok {
-					cfg.Staff.URL = fileCfg.Staff.URL
-					entriesMap["staff.url"] = &domain.ConfigEntry{Key: "staff.url", Value: cfg.Staff.URL, Type: "string", Source: domain.SourceUserFile, SourceRef: path}
-				}
+			if _, ok := sMap["timeout"]; ok {
+				cfg.Server.Timeout = fileCfg.Server.Timeout
+				entriesMap["server.timeout"] = &domain.ConfigEntry{Key: "server.timeout", Value: cfg.Server.Timeout.String(), Type: "duration", Source: domain.SourceUserFile, SourceRef: path}
 			}
-			if aMap, ok := rawMap["assets"].(map[string]interface{}); ok {
-				if _, ok := aMap["bucket"]; ok {
-					cfg.Assets.Bucket = fileCfg.Assets.Bucket
-					entriesMap["assets.bucket"] = &domain.ConfigEntry{Key: "assets.bucket", Value: cfg.Assets.Bucket, Type: "string", Source: domain.SourceUserFile, SourceRef: path}
-				}
-				if _, ok := aMap["endpoint"]; ok {
-					cfg.Assets.Endpoint = fileCfg.Assets.Endpoint
-					entriesMap["assets.endpoint"] = &domain.ConfigEntry{Key: "assets.endpoint", Value: cfg.Assets.Endpoint, Type: "string", Source: domain.SourceUserFile, SourceRef: path}
-				}
-				if _, ok := aMap["auto_pull"]; ok {
-					cfg.Assets.AutoPull = fileCfg.Assets.AutoPull
-					entriesMap["assets.auto_pull"] = &domain.ConfigEntry{Key: "assets.auto_pull", Value: strconv.FormatBool(cfg.Assets.AutoPull), Type: "bool", Source: domain.SourceUserFile, SourceRef: path}
-				} else if _, ok := aMap["autopull"]; ok {
-					cfg.Assets.AutoPull = fileCfg.Assets.AutoPull
-					entriesMap["assets.auto_pull"] = &domain.ConfigEntry{Key: "assets.auto_pull", Value: strconv.FormatBool(cfg.Assets.AutoPull), Type: "bool", Source: domain.SourceUserFile, SourceRef: path}
-				}
+		}
+		if stMap, ok := rawMap["staff"].(map[string]interface{}); ok {
+			if _, ok := stMap["url"]; ok {
+				cfg.Staff.URL = fileCfg.Staff.URL
+				entriesMap["staff.url"] = &domain.ConfigEntry{Key: "staff.url", Value: cfg.Staff.URL, Type: "string", Source: domain.SourceUserFile, SourceRef: path}
 			}
-			if dMap, ok := rawMap["defaults"].(map[string]interface{}); ok {
-				if _, ok := dMap["scope"]; ok {
-					cfg.Defaults.Scope = fileCfg.Defaults.Scope
-					entriesMap["defaults.scope"] = &domain.ConfigEntry{Key: "defaults.scope", Value: cfg.Defaults.Scope, Type: "string", Source: domain.SourceUserFile, SourceRef: path}
-				}
-				if _, ok := dMap["expiry_days"]; ok {
-					cfg.Defaults.ExpiryDays = fileCfg.Defaults.ExpiryDays
-					entriesMap["defaults.expiry_days"] = &domain.ConfigEntry{Key: "defaults.expiry_days", Value: strconv.Itoa(cfg.Defaults.ExpiryDays), Type: "int", Source: domain.SourceUserFile, SourceRef: path}
-				} else if _, ok := dMap["expirydays"]; ok {
-					cfg.Defaults.ExpiryDays = fileCfg.Defaults.ExpiryDays
-					entriesMap["defaults.expiry_days"] = &domain.ConfigEntry{Key: "defaults.expiry_days", Value: strconv.Itoa(cfg.Defaults.ExpiryDays), Type: "int", Source: domain.SourceUserFile, SourceRef: path}
-				}
+		}
+		if aMap, ok := rawMap["assets"].(map[string]interface{}); ok {
+			if _, ok := aMap["bucket"]; ok {
+				cfg.Assets.Bucket = fileCfg.Assets.Bucket
+				entriesMap["assets.bucket"] = &domain.ConfigEntry{Key: "assets.bucket", Value: cfg.Assets.Bucket, Type: "string", Source: domain.SourceUserFile, SourceRef: path}
 			}
-			if uMap, ok := rawMap["ui"].(map[string]interface{}); ok {
-				if _, ok := uMap["color"]; ok {
-					cfg.UI.Color = fileCfg.UI.Color
-					entriesMap["ui.color"] = &domain.ConfigEntry{Key: "ui.color", Value: strconv.FormatBool(cfg.UI.Color), Type: "bool", Source: domain.SourceUserFile, SourceRef: path}
-				}
-				if _, ok := uMap["output"]; ok {
-					cfg.UI.Output = fileCfg.UI.Output
-					entriesMap["ui.output"] = &domain.ConfigEntry{Key: "ui.output", Value: cfg.UI.Output, Type: "string", Source: domain.SourceUserFile, SourceRef: path}
-				}
+			if _, ok := aMap["endpoint"]; ok {
+				cfg.Assets.Endpoint = fileCfg.Assets.Endpoint
+				entriesMap["assets.endpoint"] = &domain.ConfigEntry{Key: "assets.endpoint", Value: cfg.Assets.Endpoint, Type: "string", Source: domain.SourceUserFile, SourceRef: path}
 			}
-			if dMap, ok := rawMap["dev"].(map[string]interface{}); ok {
-				if _, ok := dMap["tunnel_host"]; ok {
-					cfg.Dev.TunnelHost = fileCfg.Dev.TunnelHost
-					entriesMap["dev.tunnel_host"] = &domain.ConfigEntry{Key: "dev.tunnel_host", Value: cfg.Dev.TunnelHost, Type: "string", Source: domain.SourceUserFile, SourceRef: path}
-				}
-				if _, ok := dMap["tunnel_port"]; ok {
-					cfg.Dev.TunnelPort = fileCfg.Dev.TunnelPort
-					entriesMap["dev.tunnel_port"] = &domain.ConfigEntry{Key: "dev.tunnel_port", Value: strconv.Itoa(cfg.Dev.TunnelPort), Type: "int", Source: domain.SourceUserFile, SourceRef: path}
-				}
-				if _, ok := dMap["tunnel_identity"]; ok {
-					cfg.Dev.TunnelIdentity = fileCfg.Dev.TunnelIdentity
-					entriesMap["dev.tunnel_identity"] = &domain.ConfigEntry{Key: "dev.tunnel_identity", Value: cfg.Dev.TunnelIdentity, Type: "string", Source: domain.SourceUserFile, SourceRef: path}
-				}
+			if _, ok := aMap["auto_pull"]; ok {
+				cfg.Assets.AutoPull = fileCfg.Assets.AutoPull
+				entriesMap["assets.auto_pull"] = &domain.ConfigEntry{Key: "assets.auto_pull", Value: strconv.FormatBool(cfg.Assets.AutoPull), Type: "bool", Source: domain.SourceUserFile, SourceRef: path}
+			} else if _, ok := aMap["autopull"]; ok {
+				cfg.Assets.AutoPull = fileCfg.Assets.AutoPull
+				entriesMap["assets.auto_pull"] = &domain.ConfigEntry{Key: "assets.auto_pull", Value: strconv.FormatBool(cfg.Assets.AutoPull), Type: "bool", Source: domain.SourceUserFile, SourceRef: path}
 			}
-			if fileCfg.Custom != nil {
-				cfg.Custom = fileCfg.Custom
-				domain.FlattenCustomMap("custom", domain.MaskCustom(cfg.Custom), &customEntries)
-				for i := range customEntries {
-					customEntries[i].Source = domain.SourceUserFile
-					customEntries[i].SourceRef = path
-				}
+		}
+		if dMap, ok := rawMap["defaults"].(map[string]interface{}); ok {
+			if _, ok := dMap["scope"]; ok {
+				cfg.Defaults.Scope = fileCfg.Defaults.Scope
+				entriesMap["defaults.scope"] = &domain.ConfigEntry{Key: "defaults.scope", Value: cfg.Defaults.Scope, Type: "string", Source: domain.SourceUserFile, SourceRef: path}
+			}
+			if _, ok := dMap["expiry_days"]; ok {
+				cfg.Defaults.ExpiryDays = fileCfg.Defaults.ExpiryDays
+				entriesMap["defaults.expiry_days"] = &domain.ConfigEntry{Key: "defaults.expiry_days", Value: strconv.Itoa(cfg.Defaults.ExpiryDays), Type: "int", Source: domain.SourceUserFile, SourceRef: path}
+			} else if _, ok := dMap["expirydays"]; ok {
+				cfg.Defaults.ExpiryDays = fileCfg.Defaults.ExpiryDays
+				entriesMap["defaults.expiry_days"] = &domain.ConfigEntry{Key: "defaults.expiry_days", Value: strconv.Itoa(cfg.Defaults.ExpiryDays), Type: "int", Source: domain.SourceUserFile, SourceRef: path}
+			}
+		}
+		if uMap, ok := rawMap["ui"].(map[string]interface{}); ok {
+			if _, ok := uMap["color"]; ok {
+				cfg.UI.Color = fileCfg.UI.Color
+				entriesMap["ui.color"] = &domain.ConfigEntry{Key: "ui.color", Value: strconv.FormatBool(cfg.UI.Color), Type: "bool", Source: domain.SourceUserFile, SourceRef: path}
+			}
+			if _, ok := uMap["output"]; ok {
+				cfg.UI.Output = fileCfg.UI.Output
+				entriesMap["ui.output"] = &domain.ConfigEntry{Key: "ui.output", Value: cfg.UI.Output, Type: "string", Source: domain.SourceUserFile, SourceRef: path}
+			}
+		}
+		if dMap, ok := rawMap["dev"].(map[string]interface{}); ok {
+			if _, ok := dMap["tunnel_host"]; ok {
+				cfg.Dev.TunnelHost = fileCfg.Dev.TunnelHost
+				entriesMap["dev.tunnel_host"] = &domain.ConfigEntry{Key: "dev.tunnel_host", Value: cfg.Dev.TunnelHost, Type: "string", Source: domain.SourceUserFile, SourceRef: path}
+			}
+			if _, ok := dMap["tunnel_port"]; ok {
+				cfg.Dev.TunnelPort = fileCfg.Dev.TunnelPort
+				entriesMap["dev.tunnel_port"] = &domain.ConfigEntry{Key: "dev.tunnel_port", Value: strconv.Itoa(cfg.Dev.TunnelPort), Type: "int", Source: domain.SourceUserFile, SourceRef: path}
+			}
+			if _, ok := dMap["tunnel_identity"]; ok {
+				cfg.Dev.TunnelIdentity = fileCfg.Dev.TunnelIdentity
+				entriesMap["dev.tunnel_identity"] = &domain.ConfigEntry{Key: "dev.tunnel_identity", Value: cfg.Dev.TunnelIdentity, Type: "string", Source: domain.SourceUserFile, SourceRef: path}
+			}
+		}
+		if fileCfg.Custom != nil {
+			cfg.Custom = fileCfg.Custom
+			domain.FlattenCustomMap("custom", domain.MaskCustom(cfg.Custom), &customEntries)
+			for i := range customEntries {
+				customEntries[i].Source = domain.SourceUserFile
+				customEntries[i].SourceRef = path
 			}
 		}
 	}

@@ -431,3 +431,23 @@ server:
 		t.Fatalf("deleteNode on non-existent path returned error: %v", err)
 	}
 }
+
+func TestSetInFileEmptyZeroByteFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte{}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store := New()
+	if err := store.SetInFile(path, "server.url", "https://empty-test.manova.space"); err != nil {
+		t.Fatalf("SetInFile on 0-byte file failed: %v", err)
+	}
+
+	cfg, err := store.Load(path)
+	if err != nil {
+		t.Fatalf("Load after SetInFile failed: %v", err)
+	}
+	if cfg.Server.URL != "https://empty-test.manova.space" {
+		t.Errorf("Server.URL = %q, want %q", cfg.Server.URL, "https://empty-test.manova.space")
+	}
+}

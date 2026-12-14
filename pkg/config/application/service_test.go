@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/manovaspace/orbit-cli/pkg/clierr"
 	"github.com/manovaspace/orbit-cli/pkg/config/domain"
 )
 
@@ -438,5 +439,58 @@ func TestResolveDevTunnelFromFile(t *testing.T) {
 	}
 	if !found {
 		t.Error("dev.tunnel_host missing from entries")
+	}
+}
+
+func TestResolveFailsOnCorruptYAML(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("server:\n  url: [unclosed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Resolve(ResolveOptions{ConfigPath: path})
+	if err == nil {
+		t.Fatal("expected error for corrupt YAML, got nil")
+	}
+}
+
+func TestResolveFailsOnReadError(t *testing.T) {
+	dirPath := t.TempDir()
+	_, err := Resolve(ResolveOptions{ConfigPath: dirPath})
+	if err == nil {
+		t.Fatal("expected error when config path is a directory, got nil")
+	}
+}
+
+type setValidationStore struct {
+	testStore
+	setCalled bool
+}
+
+func (s *setValidationStore) Load(string) (*domain.Config, error) { return nil, os.ErrNotExist }
+
+func (s *setValidationStore) SetInFile(string, string, string) error {
+	s.setCalled = true
+	return nil
+}
+
+func TestSetValidatesConfigBeforePersist(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	store := &setValidationStore{}
+	svc := &Service{Store: store, Env: testEnv{}}
+
+	if _, err := svc.Set(path, "dev.tunnel_port", "99999"); err == nil {
+		t.Fatal("expected validation error for out-of-range port")
+	} else if clierr.Code(err) != clierr.CodeUsage {
+		t.Errorf("expected CodeUsage, got %s (%v)", clierr.Code(err), err)
+	}
+
+	if _, err := svc.Set(path, "server.url", "not-a-url"); err == nil {
+		t.Fatal("expected validation error for invalid URL")
+	} else if clierr.Code(err) != clierr.CodeUsage {
+		t.Errorf("expected CodeUsage, got %s (%v)", clierr.Code(err), err)
+	}
+
+	if store.setCalled {
+		t.Errorf("expected invalid Set not to call SetInFile")
 	}
 }

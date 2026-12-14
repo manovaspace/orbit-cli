@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/manovaspace/orbit-cli/pkg/clierr"
 	"github.com/manovaspace/orbit-cli/pkg/istty"
 	"github.com/manovaspace/orbit-cli/pkg/output"
 	"github.com/manovaspace/orbit-cli/pkg/runner"
@@ -55,15 +56,26 @@ func newUninstallCmd() *cobra.Command {
 			workspaceRoot := findWorkspaceRoot("")
 			manifestPath := findManifestPath(workspaceRoot, "")
 			var dirtyRepos []string
+			var workspaceRepos []string
 			statuses, statusErr := newWorkspaceService(io.Discard).Status(cmd.Context(), workspaceapp.StatusInput{
 				WorkspaceRoot: workspaceRoot,
 				ManifestPath:  manifestPath,
 				Scope:         "all",
 			})
+			if purgeWorkspace && statusErr != nil {
+				err := clierr.Wrap(statusErr, clierr.Failed("failed to inspect workspace repositories for purge"))
+				if jsonFlag {
+					_ = output.Write(out, output.Failure(err))
+				}
+				return err
+			}
 			if statusErr == nil {
 				for _, st := range statuses.Repos {
 					if !st.IsClean && st.Error == "" {
 						dirtyRepos = append(dirtyRepos, fmt.Sprintf("%s (%d uncommitted changes)", st.Name, st.ModifiedCount))
+					}
+					if st.Path != "" {
+						workspaceRepos = append(workspaceRepos, st.Path)
 					}
 				}
 			}
@@ -75,6 +87,8 @@ func newUninstallCmd() *cobra.Command {
 				PurgeWorkspace: purgeWorkspace,
 				Interactive:    !jsonFlag && istty.IsInteractiveSession(),
 				DirtyRepos:     dirtyRepos,
+				WorkspaceRoot:  workspaceRoot,
+				WorkspaceRepos: workspaceRepos,
 				Confirm: func(question string, defaultYes bool) bool {
 					return promptYesNo(cmd.InOrStdin(), uiOut, question, defaultYes)
 				},

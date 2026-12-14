@@ -51,9 +51,19 @@ func (f *FS) TempDir(pattern string) (string, error) {
 	return os.MkdirTemp("", pattern)
 }
 
+// TempDirIn creates a temporary directory inside dir.
+func (f *FS) TempDirIn(dir, pattern string) (string, error) {
+	return os.MkdirTemp(dir, pattern)
+}
+
 // RemoveAll deletes path recursively.
 func (f *FS) RemoveAll(path string) error {
 	return os.RemoveAll(path)
+}
+
+// Rename atomically renames oldpath to newpath.
+func (f *FS) Rename(oldpath, newpath string) error {
+	return os.Rename(oldpath, newpath)
 }
 
 // CopyTree copies src recursively into dst, preserving symlinks and modes.
@@ -74,7 +84,7 @@ func copyTree(src, dst string) error {
 		return os.Symlink(target, dst)
 	}
 	if info.IsDir() {
-		if err := os.MkdirAll(dst, info.Mode().Perm()); err != nil {
+		if err := os.MkdirAll(dst, 0o755); err != nil {
 			return err
 		}
 		entries, err := os.ReadDir(src)
@@ -86,7 +96,7 @@ func copyTree(src, dst string) error {
 				return err
 			}
 		}
-		return nil
+		return os.Chmod(dst, info.Mode().Perm())
 	}
 
 	srcFile, err := os.Open(src)
@@ -99,8 +109,11 @@ func copyTree(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = dstFile.Close() }()
 
-	_, err = io.Copy(dstFile, srcFile)
-	return err
+	_, copyErr := io.Copy(dstFile, srcFile)
+	closeErr := dstFile.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	return closeErr
 }

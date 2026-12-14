@@ -35,6 +35,8 @@ func summarizeSyncResults(results []workspacedomain.SyncResult) syncSummary {
 			summary.Updated++
 		case res.Success:
 			summary.UpToDate++
+		case res.Error != "":
+			summary.Failed++
 		case res.SkippedReason != "":
 			summary.Skipped++
 		default:
@@ -107,7 +109,14 @@ func newSyncCmd() *cobra.Command {
 			if summary.Failed > 0 {
 				syncErr := clierr.Failed(fmt.Sprintf("sync completed with %d error(s)", summary.Failed))
 				if jsonFlag {
-					_ = output.Write(out, output.Failure(syncErr))
+					env := output.Failure(syncErr)
+					env.Data = syncJSON{
+						Scope:      res.Scope,
+						Results:    res.Results,
+						Summary:    summary,
+						AssetError: assetError,
+					}
+					_ = output.Write(out, env)
 					return syncErr
 				}
 				p := render.NewPrinter(out)
@@ -157,14 +166,12 @@ func renderSyncResult(p *render.Printer, scope string, results []workspacedomain
 				result = render.StatusOK.Icon() + " fast-forwarded"
 			case res.Success:
 				result = render.StatusInfo.Icon() + " up to date"
+			case res.Error != "":
+				result = render.StatusFail.Icon() + " " + res.Error
 			case res.SkippedReason != "":
 				result = render.StatusWarn.Icon() + " skipped: " + res.SkippedReason
 			default:
-				msg := res.Error
-				if msg == "" {
-					msg = "unknown sync error"
-				}
-				result = render.StatusFail.Icon() + " " + msg
+				result = render.StatusFail.Icon() + " unknown sync error"
 			}
 			tbl.AddRow(res.Name, res.Path, result)
 		}
@@ -178,6 +185,9 @@ func renderSyncResult(p *render.Printer, scope string, results []workspacedomain
 	}
 
 	summary := summarizeSyncResults(results)
+	if assetError != "" {
+		summary.Failed++
+	}
 	p.Summary(
 		render.SummaryPart{Status: render.StatusOK, Count: summary.Updated, Label: "updated"},
 		render.SummaryPart{Status: render.StatusInfo, Count: summary.UpToDate, Label: "up to date"},

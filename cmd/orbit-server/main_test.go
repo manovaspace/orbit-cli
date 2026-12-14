@@ -811,3 +811,9 @@ func TestResolveSMTPConfig(t *testing.T) {
 		}
 	})
 }
+
+func TestDefaultServerVersionIsDev(t *testing.T) {
+	if version != "dev" {
+		t.Fatalf("version = %q, want %q", version, "dev")
+	}
+}

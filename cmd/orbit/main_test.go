@@ -154,3 +154,22 @@ ui:
 		}
 	})
 }
+
+func TestDefaultVersionIsDev(t *testing.T) {
+	if version != "dev" {
+		t.Fatalf("version = %q, want %q", version, "dev")
+	}
+
+	buf := new(bytes.Buffer)
+	cmd := newRootCmdForTest(t)
+	cmd.SetOut(buf)
+	cmd.SetErr(buf)
+	cmd.SetArgs([]string{"version", "--json"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("version --json failed: %v", err)
+	}
+	data := envelopeData(t, requireEnvelope(t, buf))
+	if data["version"] != "dev" {
+		t.Errorf("version --json data[version] = %v, want dev", data["version"])
+	}
+}
