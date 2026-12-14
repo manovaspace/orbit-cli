@@ -181,6 +181,21 @@ func newUpdateCmd() *cobra.Command {
 							len(syncOut.Targets), syncData.UpToDate, syncData.FastForwarded, syncData.Skipped, syncData.Failed))
 					}
 				}
+				if syncOut.ManifestFound && syncErr == nil && syncData.Failed == 0 {
+					goWorkChanged, goWorkWarnings := refreshGoWorkAfterSync(cmd.Context(), workspaceRoot)
+					if jsonFlag {
+						for _, msg := range goWorkWarnings {
+							fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", msg)
+						}
+					} else {
+						if goWorkChanged {
+							p.Line(render.StatusOK, "go.work regenerated")
+						}
+						for _, msg := range goWorkWarnings {
+							p.Line(render.StatusWarn, msg)
+						}
+					}
+				}
 				if !jsonFlag {
 					p.Blank()
 				}
